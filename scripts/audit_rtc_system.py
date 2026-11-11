@@ -313,11 +313,18 @@ def audit(run):
             prior=earlier[-1] if earlier else None
             scheduled=(sample['step']==sample.get('close_step') if prior is None
                        else sample['step']-prior['step']>=period)
+            temporal=sample.get('input_kind')=='temporal_wrist_rgb_and_gripper'
             check('cnn_sample_closed_cycle',scheduled and sample['eligible']
-                and sample.get('input_kind')=='raw_wrist_rgb' and sample.get('device')=='cpu'
+                and sample.get('input_kind') in ('raw_wrist_rgb','temporal_wrist_rgb_and_gripper') and sample.get('device')=='cpu'
                 and sample.get('inference_active')==control.get('inference_active')
                 and sample.get('inference_active_at_action')==control.get('inference_active_at_action')
                 and control.get('action',[0]*7)[6]>=.2,sample.get('sample_id'))
+            if temporal:
+                width=abs(control['after']['raw_state'][6]-control['after']['raw_state'][7])
+                old_width=prior['gripper_width_m'] if prior else width
+                check('cnn_temporal_observable_inputs',sample.get('temporal_previous_step')==(prior['step'] if prior else sample['step'])
+                    and eq(sample.get('gripper_features'),[width/.08,(width-old_width)/.08])
+                    and sample.get('network_input_shape',[0,0])[1]==6,sample.get('sample_id'))
             probabilities=np.asarray(sample.get('probabilities',[]))
             valid=(probabilities.shape==(2,) and np.all(np.isfinite(probabilities))
                 and np.all(probabilities>=0) and np.all(probabilities<=1)

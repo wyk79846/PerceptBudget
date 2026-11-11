@@ -1,10 +1,10 @@
-"""Small, optional RGB-only classifier; independent of the VLA and FlashRT."""
+"""Optional wrist occupancy classifiers, independent of the VLA and FlashRT."""
 import torch
 from torch import nn
 
 
 class GripOccupancyCNN(nn.Module):
-    def __init__(self):
+    def __init__(self, pool_grid=2):
         super().__init__()
         blocks=[];previous=3
         for width in (8,16,32,64):
@@ -12,8 +12,8 @@ class GripOccupancyCNN(nn.Module):
                            nn.BatchNorm2d(width),nn.ReLU()])
             previous=width
         self.features=nn.Sequential(*blocks)
-        self.head=nn.Sequential(nn.AdaptiveAvgPool2d((2,2)),nn.Flatten(),
-                                nn.Linear(256,32),nn.ReLU(),nn.Linear(32,2))
+        self.head=nn.Sequential(nn.AdaptiveAvgPool2d((pool_grid,pool_grid)),nn.Flatten(),
+                                nn.Linear(64*pool_grid*pool_grid,32),nn.ReLU(),nn.Linear(32,2))
 
     def forward(self,images):
         return self.head(self.features(images))
@@ -22,8 +22,11 @@ class GripOccupancyCNN(nn.Module):
 def occupancy_state(probabilities,confidence):
     """Return held/empty/unknown; confidence is calibrated, not a visibility oracle."""
     score,index=probabilities.max(-1)
+    thresholds=torch.as_tensor(confidence,device=score.device,dtype=torch.float64)
+    if thresholds.ndim:thresholds=thresholds[index]
+    else:thresholds=thresholds.expand_as(score)
     return [(("held","empty")[int(i)] if float(p)>=confidence else 'unknown')
-            for p,i in zip(score,index)]
+            for p,i,confidence in zip(score,index,thresholds)]
 
 
 class GripOccupancyMonitor:
@@ -41,21 +44,28 @@ class GripOccupancyMonitor:
         self.bad=0;self.alarmed=False;self.samples=[]
         self.predictor=predictor
         self.model=None
+        self.temporal=False;self.previous_rgb=None;self.previous_width=None
         if predictor is None:
             saved=torch.load(checkpoint,map_location='cpu',weights_only=True)
+            self.temporal=saved.get('architecture')=='TemporalGripCNN'
             with torch.random.fork_rng(devices=[]):
-                self.model=GripOccupancyCNN().eval()
+                if self.temporal:
+                    from perceptbudget.grip_temporal import TemporalGripCNN
+                    self.model=TemporalGripCNN().eval()
+                else:self.model=GripOccupancyCNN(pool_grid=saved.get('pool_grid',2)).eval()
             self.model.load_state_dict(saved['state_dict'])
-            self.confidence=float(saved['confidence'])
+            self.confidence=saved['confidence']
+            self.temperature=float(saved.get('temperature',1.))
             self.input_size=int(saved['input_size'])
         else:
-            self.confidence=float(confidence);self.input_size=128
+            self.confidence=confidence;self.input_size=128;self.temperature=1.
         self.loaded_monotonic=time.monotonic()
 
     def on_control(self, action, state=None, *, step=None):
         g=float(action[6]);z=float(state[2])
         if g<=-.2:
             self.close=None;self.bad=0;self.alarmed=False;self.last_step=None
+            self.previous_rgb=None;self.previous_width=None
         elif g>=.2 and self.close is None:
             self.close=dict(step=step,z=self.last_control['z'] if self.last_control else z,
                             carrying_window=False)
@@ -80,12 +90,25 @@ class GripOccupancyMonitor:
         rgb=np.asarray(Image.fromarray(image).resize((self.input_size,self.input_size),
                        Image.Resampling.BILINEAR))
         inputs=torch.from_numpy(rgb.transpose(2,0,1).copy()).float().unsqueeze(0)/255.
+        width=abs(float(state[6])-float(state[7]));previous_step=None
+        gripper=None
+        if self.temporal:
+            previous=self.previous_rgb if self.previous_rgb is not None else rgb
+            previous_step=self.last_step if self.previous_rgb is not None else step
+            old_width=self.previous_width if self.previous_width is not None else width
+            before=torch.from_numpy(previous.transpose(2,0,1).copy()).float().unsqueeze(0)/255.
+            inputs=torch.cat((before,inputs),dim=1)
+            gripper=torch.tensor([[width/.08,(width-old_width)/.08]],dtype=torch.float32)
         prepared=time.monotonic()
         with torch.inference_mode():
-            probs=(self.predictor(inputs) if self.predictor is not None
-                   else self.model(inputs).softmax(1))
+            if self.temporal:logits=self.model(inputs,gripper)
+            elif self.predictor is not None:logits=None
+            else:logits=self.model(inputs)
+            probs=(self.predictor(inputs) if logits is None else (logits/self.temperature).softmax(1))
         probabilities=probs[0].tolist()
         predicted=occupancy_state(probs,self.confidence)[0]
+        cutoff=(self.confidence[int(probs[0].argmax())] if isinstance(self.confidence,(list,tuple))
+                else self.confidence)
         stage=bool(self.close['carrying_window'])
         self.bad=self.bad+1 if eligible and stage and predicted=='empty' else 0
         alarm=bool(not self.alarmed and self.bad>=self.confirmation)
@@ -93,11 +116,17 @@ class GripOccupancyMonitor:
         row=dict(step=step,eligible=bool(eligible),alarm=alarm,
             reason='cnn_confirmed_empty_carry' if alarm else 'cnn_'+predicted,
             predicted_state=predicted,probabilities=probabilities,
-            confidence_threshold=self.confidence,confirmation_count=self.bad,
+            confidence_threshold=cutoff,class_confidence_thresholds=self.confidence,
+            temperature=self.temperature,confirmation_count=self.bad,
+            temporal_previous_step=previous_step,gripper_width_m=width,
+            gripper_features=gripper[0].tolist() if gripper is not None else None,
             close_step=self.close['step'],close_z_m=self.close['z'],
             eef_lift_m=float(state[2])-self.close['z'],carrying_window=stage,
-            gripper_command=float(action[6]),input_kind='raw_wrist_rgb',device='cpu',
+            gripper_command=float(action[6]),device='cpu',
+            input_kind='temporal_wrist_rgb_and_gripper' if self.temporal else 'raw_wrist_rgb',
+            network_input_shape=list(inputs.shape),
             input_shape=list(rgb.shape),preprocess_seconds=prepared-started,
             forward_seconds=time.monotonic()-prepared,detector_seconds=time.monotonic()-started)
         self.samples.append(row);self.last_step=step
+        if self.temporal:self.previous_rgb=rgb.copy();self.previous_width=width
         return row

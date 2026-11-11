@@ -1,7 +1,8 @@
 import numpy as np
+import pytest
 import torch
 
-from perceptbudget.grip_occupancy import GripOccupancyMonitor, GripOccupancyCNN
+from perceptbudget.grip_occupancy import GripOccupancyMonitor, GripOccupancyCNN, occupancy_state
 
 
 IMAGE=np.zeros((256,256,3),dtype=np.uint8)
@@ -60,10 +61,45 @@ def test_held_and_carrying_descent_do_not_trigger_empty_alarm():
         assert row['carrying_window'] and not row['alarm']
 
 
-def test_cpu_checkpoint_loading_does_not_change_vla_rng(tmp_path):
+@pytest.mark.parametrize('grid',[2,4])
+def test_cpu_checkpoint_loading_does_not_change_vla_rng(tmp_path,grid):
     path=tmp_path/'model.pt'
-    torch.save(dict(state_dict=GripOccupancyCNN().state_dict(),confidence=.95,input_size=128),path)
+    torch.save(dict(state_dict=GripOccupancyCNN(pool_grid=grid).state_dict(),confidence=.95,
+                    input_size=128,pool_grid=grid),path)
     state=torch.random.get_rng_state()
     monitor=GripOccupancyMonitor(path)
     assert torch.equal(torch.random.get_rng_state(),state)
     assert all(p.device.type=='cpu' for p in monitor.model.parameters())
+
+
+def test_predicted_class_uses_its_own_abstention_threshold():
+    probs=torch.tensor([[.95,.05],[.05,.95],[.005,.995]])
+    assert occupancy_state(probs,[.90,.98])==['held','unknown','empty']
+
+
+def test_temporal_checkpoint_uses_actual_previous_image_and_jaw_width(tmp_path):
+    from perceptbudget.grip_temporal import TemporalGripCNN
+    path=tmp_path/'temporal.pt'
+    torch.save(dict(state_dict=TemporalGripCNN().state_dict(),architecture='TemporalGripCNN',
+                    confidence=[.9,.9],temperature=1.,input_size=160),path)
+    monitor=GripOccupancyMonitor(path);seen=[]
+    class Capture(torch.nn.Module):
+        def forward(self,images,gripper):
+            seen.append((images.clone(),gripper.clone()))
+            return torch.tensor([[10.,0.]])
+    monitor.model=Capture()
+    control(monitor,1,g=-1.)
+    state,action=control(monitor,2,z=.03);state[6:]=[.02,-.02]
+    monitor.observe(IMAGE,state,action,step=2)
+    assert seen[-1][0].shape==(1,6,160,160)
+    assert torch.equal(seen[-1][0][:,:3],seen[-1][0][:,3:])
+    state,action=control(monitor,7,z=.04);state[6:]=[.01,-.01]
+    row=monitor.observe(np.full_like(IMAGE,255),state,action,step=7)
+    assert seen[-1][0][:,:3].max()==0 and seen[-1][0][:,3:].min()==1
+    assert torch.allclose(seen[-1][1],torch.tensor([[.25,-.25]]))
+    assert row['temporal_previous_step']==2
+    control(monitor,8,g=-1.)
+    state,action=control(monitor,9,z=.04)
+    monitor.observe(np.full_like(IMAGE,80),state,action,step=9)
+    assert torch.equal(seen[-1][0][:,:3],seen[-1][0][:,3:])
+    assert seen[-1][1][0,1]==0
