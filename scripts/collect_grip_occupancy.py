@@ -24,9 +24,10 @@ def main():
     plan=json.loads((root/'plan.json').read_text());roles={seed:s for s,key in [('train','train_seeds'),('validation','validation_seeds'),('test','test_seeds')] for seed in plan[key]}
     coverage=plan.get('collection_mode')=='balanced_occupancy'
     temporal=plan.get('architecture')=='TemporalGripCNN';edge=plan.get('input_size',128)
+    selection_file=plan.get('selection_file')
     source=PROJECT.parent/'任务产出/perceptbudget/M4/20261111T090955Z-stable-segments-dataset'
     candidates=[];started=time.monotonic()
-    for file in sorted((source/'episodes').glob('*/case.json')):
+    for file in ([] if selection_file else sorted((source/'episodes').glob('*/case.json'))):
         case=json.loads(file.read_text())
         if case['seed'] not in roles:continue
         teacher=PhysicalTeacher()
@@ -86,6 +87,7 @@ def main():
         empty=sampler([r for r in rows if r['label']==1],budget//2)
         held=sampler([r for r in rows if r['label']==0],budget//2 if coverage else budget-len(empty))
         selected.extend(empty+held)
+    if selection_file:selected=json.loads(Path(selection_file).read_text())
     selected.sort(key=lambda r:(r['suite'],r['task_id'],r['case_id'],r['step']))
     save(root/'collection_progress.json',dict(status='rendering',completed=0,total=len(selected),new_vla_runs=0))
     print('OCCUPANCY_SELECTED='+json.dumps(dict(total=len(selected),train=sum(r['split']=='train' for r in selected))),flush=True)
@@ -142,7 +144,7 @@ def main():
     for split in ('train','validation','test'):
         for label in (0,1):
             rows=[r for r in items if r['split']==split and r['label']==label]
-            review.extend(rows[int(i)] for i in np.linspace(0,len(rows)-1,8).astype(int))
+            if rows:review.extend(rows[int(i)] for i in np.linspace(0,len(rows)-1,min(8,len(rows))).astype(int))
     for page,start in enumerate(range(0,len(review),24),1):
         canvas=Image.new('RGB',(768,608),'white');draw=ImageDraw.Draw(canvas)
         for offset,row in enumerate(review[start:start+24]):

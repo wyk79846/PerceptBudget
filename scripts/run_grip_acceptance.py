@@ -27,6 +27,8 @@ def seed_metrics(folder):
         errors=accepted-m.get('correct',0),unknown=unknown,
         rejection=unknown/labeled if labeled else None,alarms=result.get('alarms',0),
         status=result.get('status','not_started'),model_loads=result.get('model_loads',0))
+    item['per_suite']=result.get('per_suite',{})
+    item['success_rate']=item['successes']/item['completed'] if item['completed'] else None
     rows=result.get('rows')
     if rows is not None:
         all_samples=[s for row in rows for s in row['occupancy']]
@@ -86,6 +88,12 @@ def main():
         for seed,row in values.items():
             rate=lambda v:'—' if v is None else f'{100*v:.2f}%'
             lines.append(f"|{seed}|{row['completed']}/40|{row['successes']}|{row['labeled']}|{row['errors']}|{rate(row['rejection'])}|{rate(row.get('all_sample_rejection'))}|")
+        lines+=['','|seed|Spatial|Object|Goal|Long|','|---|---:|---:|---:|---:|']
+        for seed,row in values.items():
+            suites=row['per_suite']
+            scores=[str(suites[s]['successes'])+'/'+str(suites[s]['completed']) if s in suites else '—'
+                for s in ('libero_spatial','libero_object','libero_goal','libero_10')]
+            lines.append('|'+seed+'|'+'|'.join(scores)+'|')
         if error:lines+=['',str(error)]
         (root/'progress.md').write_text('\n'.join(lines)+'\n')
         mark=status,result['completed'],result['errors']
@@ -102,6 +110,9 @@ def main():
                     progress();time.sleep(2)
                 code=child.wait()
             if code:raise RuntimeError(f'seed{seed} process exited{code}; inspect {root}/seed{seed}.log')
+            with (root/f'seed{seed}.log').open('a') as log:
+                subprocess.run([sys.executable,str(folder/'review_saved_samples.py')],
+                    cwd=Path(__file__).resolve().parents[1],stdout=log,stderr=subprocess.STDOUT,check=True)
             progress()
         active=None;result=progress('completed')
         cap=plan['acceptance']['rejection_cap']
