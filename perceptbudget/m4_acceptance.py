@@ -206,7 +206,7 @@ def resume_full(source, config):
     group=config.get('m4_acceptance_group')
     keys=('m4_acceptance_group','m4_fixed_q','m4_all_tasks','m4_lean_continue','m4_request_only_images',
           'm4_resident_prefix_graphs','m3_low_full','m3_three_frequency','m3_start_floor_ms',
-          'm3_idle_min_ms','m3_idle_reference_ms','m3_critical_wait','m3_critical_wait_phases',
+          'm3_idle_min_ms','m3_idle_reference_ms','m3_short_idle_policy','m3_critical_wait','m3_critical_wait_phases',
           'm3_phase_refresh','m3_first_refresh_step','m3_replay_eta_ms','m3_full_energy',
           'm3_critical_forecast','m3_phase_event_source','m3_phase_coverage_memory',
           'm3_event_identity',

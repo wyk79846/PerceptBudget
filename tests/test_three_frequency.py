@@ -83,6 +83,23 @@ def test_high_only_when_medium_cannot_meet_deadline():
     assert select_full(decision(10.3),**args)['reason']=='high_emergency'
 
 
+def test_return_from_idle_adds_recovery_even_for_the_same_prior_compute_frequency():
+    d=dict(decision_monotonic=0.,deadline=.805,margin_seconds=.025,
+        estimated_control_period_seconds=.074,service_seconds=.4,latest_start=.38)
+    args=dict(medium_seconds=.7,medium_cap=10.,
+        transitions=dict(medium_seconds=.0032,high_seconds=.019,high_to_medium_seconds=.018))
+    current=select_full(d,current_profile='gpu_emc',**args)
+    assert current['selected']['profile']=='gpu_emc'
+    assert current['selected']['latest_start']==pytest.approx(.08)
+    # An80ms old-state gap does not remain80ms after a new idle transition.
+    recovery=select_full(dict(d,decision_monotonic=.074),current_profile='deep_idle',**args)
+    medium=recovery['candidates'][0]
+    assert medium['service_seconds']==pytest.approx(.7+.0032+.074)
+    assert medium['latest_start']==pytest.approx(.0028)
+    assert not medium['feasible']
+    assert recovery['selected']['profile']=='baseline'
+
+
 def test_critical_high_keeps_original_prepare_point_and_changes_only_event_frequency():
     d=dict(decision(),reason='action_event')
     f=select_full(d,medium_seconds=.75,medium_cap=20.,current_profile='deep_idle',
@@ -230,6 +247,101 @@ def test_short_idle_does_not_add_a_new_ack_tick_to_an_unchanged_compute_profile(
     assert changes==['deep_idle'] and out['continue_idle_gate']['reason']=='original_idle_rule'
 
 
+def recovery_runtime(profile='gpu_emc',period=.05):
+    cfg=config()
+    cfg['m3_timing']['minimum_low_idle_seconds']=.05
+    cfg['m3_short_idle_policy']='recovery_budget_v3'
+    cfg['rtc_initial_control_period_seconds']=period
+    r=ThreeFullRuntime(cfg);changes=[]
+    def switch(target):
+        assert r.clocks.pending is None
+        changes.append(target);r.clocks.pending=target
+    r.clocks=SimpleNamespace(profile=profile,pending=None,last_low=0.,poll=lambda:None,switch=switch)
+    r.chunks={0:dict(origin=0,low_full_phases=[])}
+    for values in r.low_histories.values():values.clear();values.extend([.7]*20)
+    return r,changes
+
+
+def recovery_decision(r,deadline,*,now=0.,step=0,period=.05):
+    d=dict(start_now=False,latest_start=deadline-.525,decision_monotonic=now,
+        current_profile=r.clocks.profile,service_budget_history='hot',reason='buffer',
+        estimated_control_period_seconds=period,deadline=deadline,service_seconds=.5,
+        margin_seconds=.025,rtc_delay_steps=10,rtc_latest_submit_step=40,rtc_submit_guard_steps=1)
+    with patch.object(DeadlineRuntime,'decide',return_value=d):
+        return r.decide(now=now,step=step,queue={step:([0.]*7,0,0,step)},rows=[],
+            inflight=False,rtc_delay_steps=10)
+
+
+@pytest.mark.parametrize('profile',['baseline','gpu_emc'])
+@pytest.mark.parametrize('gap,expected',[(.049,False),(.05,True),(.081,True),(.15,True),(.2,True)])
+def test50ms_threshold_uses_gap_after_complete_recovery_budget(profile,gap,expected):
+    r,changes=recovery_runtime(profile)
+    deadline=.7+.0032+.05+.025+gap
+    out=recovery_decision(r,deadline)
+    assert out['continue_recovery_budget']['predicted_gap_seconds']==pytest.approx(gap)
+    assert out['deadline']==deadline
+    out=r.control_clocks(out,inflight=False)
+    assert ('deep_idle' in changes) is expected
+    if 'continue_idle_gate' in out:
+        assert out['continue_idle_gate']['downclock'] is expected
+        assert out['continue_idle_gate']['reason']=='recovery_budget_v3'
+    else:
+        assert not expected and changes==['gpu_emc'] and out['clock_wait']
+    if expected:
+        assert out['compute_profile']=='gpu_emc'
+        assert out['service_seconds']==pytest.approx(.7532)
+        assert out['latest_start']+out['service_seconds']+out['margin_seconds']<=deadline+1e-9
+
+
+def test80ms_unbudgeted_gap_is_not_admitted_as80ms_idle():
+    r,changes=recovery_runtime(period=.074)
+    d=recovery_decision(r,.805,period=.074)
+    budget=d['continue_recovery_budget']
+    assert budget['original_latest_start']==pytest.approx(.08)
+    assert budget['predicted_gap_seconds']==pytest.approx(.0028)
+    assert not budget['admitted']
+    r.control_clocks(d,inflight=False)
+    assert changes==[] and d['compute_profile']=='gpu_emc'
+
+
+def test_budgeted_start_does_not_move_when_downclock_acknowledges():
+    r,changes=recovery_runtime()
+    deadline=.9282
+    before=recovery_decision(r,deadline)
+    r.control_clocks(before,inflight=False)
+    assert changes==['deep_idle']
+    r.clocks.profile='deep_idle';r.clocks.pending=None
+    after=recovery_decision(r,deadline,now=.05,step=1)
+    assert after['compute_profile']==before['compute_profile']=='gpu_emc'
+    assert after['service_seconds']==before['service_seconds']
+    assert after['latest_start']==pytest.approx(before['latest_start'])
+    due=recovery_decision(r,deadline,now=.15,step=3)
+    assert due['start_now']
+    assert not r.control_clocks(due,inflight=False)['start_now']
+    assert changes==['deep_idle','gpu_emc']
+    r.clocks.profile='gpu_emc';r.clocks.pending=None
+    assert r.control_clocks(due,inflight=False)['start_now']
+
+
+def test_gap_shorter_than_the_next_ack_poll_does_not_start_clock_roundtrip():
+    r,changes=recovery_runtime(period=.074)
+    d=recovery_decision(r,.7+.0032+.074+.025+.06,period=.074)
+    assert d['continue_recovery_budget']['predicted_gap_seconds']==pytest.approx(.06)
+    assert not d['continue_recovery_budget']['admitted']
+    r.control_clocks(d,inflight=False)
+    assert changes==[]
+
+
+def test_strict_idle_still_waits_for_clock_ack_before_inference():
+    cfg=config();cfg['m3_short_idle_policy']='recovery_budget_v3'
+    r=ThreeFullRuntime(cfg);changes=[]
+    r.clocks=SimpleNamespace(profile='deep_idle',pending='baseline',poll=lambda:None,switch=changes.append)
+    d=dict(start_now=True,compute_profile='baseline')
+    out=r.control_clocks(d,inflight=False)
+    assert not out['start_now'] and out['clock_wait']
+    assert changes==[]
+
+
 @pytest.mark.parametrize('reference,candidate',[(200,100),(100,50),(100,40)])
 def test_idle_threshold_pair_keeps_clock_policy_and_history_bins(reference,candidate):
     import copy
@@ -250,7 +362,8 @@ def test_idle_threshold_pair_keeps_clock_policy_and_history_bins(reference,candi
     assert cfg['m3_timing']['minimum_low_idle_seconds']==.2
 
 
-def test_idle_threshold_is_forwarded_to_actual_model_worker(tmp_path):
+@pytest.mark.parametrize('strict',[False,True])
+def test_idle_threshold_is_forwarded_to_actual_model_worker(tmp_path,strict):
     from scripts import run_m4
     cfg=run_m4.load_config(repo_root=run_m4.ROOT)
     from perceptbudget.three_frequency import transition_costs
@@ -265,6 +378,7 @@ def test_idle_threshold_is_forwarded_to_actual_model_worker(tmp_path):
     args=['probe','--acceptance-group','m3','--low-full','--three-frequency',
           '--full-frequency-pair','--idle-min-ms','50','--idle-reference-ms','100',
           '--task-indices','2','--start-floor-ms','25']
+    if strict:args.append('--strict-idle-threshold')
     with patch('sys.argv',args),patch.object(run_m4,'load_config',return_value=cfg), \
          patch('perceptbudget.three_frequency.transition_costs',return_value=transitions), \
          patch('perceptbudget.three_frequency.preflight'),patch('perceptbudget.clock_access.authorize'), \
@@ -273,6 +387,7 @@ def test_idle_threshold_is_forwarded_to_actual_model_worker(tmp_path):
     worker=next(c for c in calls if '--worker' in c)
     assert worker[worker.index('--idle-min-ms')+1]=='50'
     assert worker[worker.index('--idle-reference-ms')+1]=='100'
+    assert ('--strict-idle-threshold' in worker) is strict
     assert '--full-frequency-pair' in worker and '--three-frequency' in worker
 
 
@@ -518,3 +633,47 @@ def test_visual_alarm_does_not_change_inflight_plan():
     assert r.control_clocks(d,inflight=True) is d
     assert r.recovering_plan==d
     assert r.visual_pending is not None
+
+
+@pytest.mark.parametrize('pending',[None,'deep_idle','gpu_emc','baseline'])
+def test_budgeted_cnn_alarm_replaces_cached_medium_plan_with_high_full(pending):
+    r,changes=recovery_runtime(profile='gpu_emc' if pending is None else 'deep_idle')
+    d=recovery_decision(r,2.)
+    r.ordinary_fast=True;r.ordinary_costs=ordinary_costs()
+    r.fast_delays={'baseline':5,'gpu_emc':5}
+    r.ordinary_step=20;r.ordinary_phases=[]
+    cached=dict(d,compute_profile='gpu_emc',start_now=True,
+        fast_start_budget=dict(mode='Fast'),m3_fast_formula=dict(mode='Fast'))
+    r.recovering_plan=cached;r.recovery_target='gpu_emc'
+    r.clocks.pending=pending
+    r.visual_pending=dict(sample_id=2,sample_step=20,request_step=20,
+        reason='cnn_confirmed_empty_carry')
+    with patch('perceptbudget.three_frequency.time.monotonic',return_value=.2):
+        out=r.control_clocks(cached,inflight=False)
+        if pending is not None:
+            assert not out['start_now'] and out['clock_wait']
+            assert changes==[]  # Never write HIGH over an unacknowledged switch.
+            r.clocks.profile=pending;r.clocks.pending=None
+            out=r.control_clocks(out,inflight=False)
+        if r.clocks.pending is not None:
+            assert r.clocks.pending=='baseline'
+            assert not out['start_now']
+            r.clocks.profile='baseline';r.clocks.pending=None
+            out=r.control_clocks(out,inflight=False)
+    assert out['start_now'] and out['compute_profile']=='baseline'
+    assert out['m3_fast_formula']['mode']=='Full'
+    assert out['m3_fast_formula']['reason']=='visual_monitor'
+    assert out['three_frequency_formula']['selected']['profile']=='baseline'
+    assert out['rtc_delay_steps']==0
+    assert 'fast_start_budget' not in out
+    assert changes==([] if pending=='baseline' else ['baseline'])
+
+
+def test_budgeted_cnn_alarm_never_switches_while_old_inference_is_active():
+    r,changes=recovery_runtime()
+    r.active_profile='gpu_emc'
+    r.visual_pending=dict(sample_id=2,sample_step=20,request_step=20,
+        reason='cnn_confirmed_empty_carry')
+    d=dict(start_now=False,compute_profile='gpu_emc')
+    assert r.control_clocks(d,inflight=True) is d
+    assert changes==[] and r.visual_pending is not None

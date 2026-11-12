@@ -164,6 +164,7 @@ class ThreeFullRuntime(LowFullRuntime):
         self.transitions=config['m3_three_frequency_transitions']
         self.start_floor_seconds=config.get('m3_start_floor_ms',0)/1000
         if self.start_floor_seconds not in (0.,.025):raise ValueError('Startup floor supports0 or25ms')
+        self.recovery_budget=config.get('m3_short_idle_policy')=='recovery_budget_v3'
         self.recovery_target=None
         self.safe_response_enabled=bool(config.get('safe_failure_probe') and
             config.get('safe_probe_mode','refresh')=='refresh')
@@ -176,11 +177,66 @@ class ThreeFullRuntime(LowFullRuntime):
         self.clocks=ThreeClocks(directory)
         self.clocks.__enter__()
 
+    def _high_service_budget(self,profile,period):
+        hot=self.times.estimate('hot')
+        if profile=='baseline':return hot
+        # Observed recovery already includes restoration/acknowledgement.
+        # Use a maximum, not their sum, to avoid charging restoration twice.
+        return max(self.times.estimate('recovery'),
+            hot+self.transitions['high_seconds']+period)
+
+    def _service_candidates(self,decision,*,now,step,item,rtc_delay_steps,entry_profile):
+        d=dict(decision)
+        period=d['estimated_control_period_seconds']
+        if self.recovery_budget:
+            service=self._high_service_budget(entry_profile,period)
+            high_guard=math.ceil(self.margin.seconds/period-1e-9)+(entry_profile!='baseline')
+            high_submit=(self.chunks[item[1]]['origin']+self.horizon-rtc_delay_steps
+                if rtc_delay_steps is not None else None)
+            high_cap=now+(high_submit-step-high_guard)*period if high_submit is not None else math.inf
+            d.update(current_profile=entry_profile,service_seconds=service,
+                service_budget_history='hot' if entry_profile=='baseline' else 'recovery',
+                latest_start=min(d['latest_start'],d['deadline']-self.margin.seconds-service,high_cap),
+                rtc_latest_submit_step=high_submit,rtc_submit_guard_steps=high_guard)
+        guard=math.ceil(self.margin.seconds/period-1e-9)+(entry_profile!='gpu_emc')
+        submit=self.chunks[item[1]]['origin']+self.horizon-self.low_delay_steps
+        cap=now+(submit-step-guard)*period
+        medium=max(percentile(list(v),self.settings['service_quantile']) for v in self.low_histories.values())
+        formula=select_full(d,medium_seconds=medium,medium_cap=cap,
+                            current_profile=entry_profile,transitions=self.transitions)
+        if self.fast_own_budget and d['reason']=='action_event' and not d.get('safe_refresh') and not d.get('visual_refresh'):
+            from perceptbudget.ordinary_fast import choose
+            from perceptbudget.fast_start_budget import select
+            choices={}
+            for proposal in formula['candidates']:
+                profile=proposal['profile']
+                trial=dict(d,compute_profile=profile,latest_start=proposal['latest_start'],
+                    service_seconds=proposal['service_seconds'],
+                    rtc_delay_steps=self.low_delay_steps if profile=='gpu_emc' else rtc_delay_steps)
+                choices[profile]=choose(trial,step=step,previous_mode=self.ordinary_previous,
+                    phases=self.ordinary_phases,events=self.events,costs=self.ordinary_costs,
+                    fast_delay=self.fast_delays[profile],policy=self.ordinary_policy,
+                    match_steps=self.events_config.match_steps,
+                    full_per_fast=self.ordinary_full_per_fast,full_streak=self.ordinary_full_streak,
+                    every_event=self.fast_every_event)
+            formula=select(formula,d,choices=choices,fast_delays=self.fast_delays,
+                costs=self.ordinary_costs,probability=self.settings['service_quantile'],
+                prefix_caps=dict(gpu_emc=cap,baseline=now+(
+                    d['rtc_latest_submit_step']-step-d['rtc_submit_guard_steps'])*period
+                    if d.get('rtc_latest_submit_step') is not None else math.inf))
+        if self.critical_high:formula=critical_high(formula,d)
+        return d,formula,cap,guard,submit
+
+    @staticmethod
+    def _prepare_time(formula):
+        chosen=formula['selected']['latest_start']
+        return min(chosen,formula.get('prepare_anchor',{}).get('latest_start',math.inf))
+
     def decide(self,*,now,step,queue,rows,inflight,rtc_delay_steps=None):
         self.ordinary_step=step
         item_now=queue.get(step)
         self.ordinary_phases=self.chunks[item_now[1]].get('low_full_phases',[]) if item_now else []
-        if self.fast_own_budget:
+        if self.fast_own_budget or self.recovery_budget:
             self.clocks.poll()
             if self.clocks.pending is not None and self.recovering_plan is None:
                 # A pending Continue transition must not resurrect the base
@@ -201,33 +257,31 @@ class ThreeFullRuntime(LowFullRuntime):
             d=cap_visual_refresh(d,self.visual_pending,now=now,step=step,current_profile=self.clocks.profile)
         d=advance_grasp_deadline(d,step=step,lead_steps=self.grasp_lead_steps)
         period=d['estimated_control_period_seconds']
-        guard=math.ceil(self.margin.seconds/period-1e-9)+(self.clocks.profile!='gpu_emc')
-        submit=self.chunks[item[1]]['origin']+self.horizon-self.low_delay_steps
-        cap=now+(submit-step-guard)*period
-        medium=max(percentile(list(v),self.settings['service_quantile']) for v in self.low_histories.values())
-        formula=select_full(d,medium_seconds=medium,medium_cap=cap,
-                            current_profile=self.clocks.profile,transitions=self.transitions)
-        if self.fast_own_budget and d['reason']=='action_event' and not d.get('safe_refresh') and not d.get('visual_refresh'):
-            from perceptbudget.ordinary_fast import choose
-            from perceptbudget.fast_start_budget import select
-            choices={}
-            for proposal in formula['candidates']:
-                profile=proposal['profile']
-                trial=dict(d,compute_profile=profile,latest_start=proposal['latest_start'],
-                    service_seconds=proposal['service_seconds'],
-                    rtc_delay_steps=self.low_delay_steps if profile=='gpu_emc' else rtc_delay_steps)
-                choices[profile]=choose(trial,step=step,previous_mode=self.ordinary_previous,
-                    phases=self.ordinary_phases,events=self.events,costs=self.ordinary_costs,
-                    fast_delay=self.fast_delays[profile],policy=self.ordinary_policy,
-                    match_steps=self.events_config.match_steps,
-                    full_per_fast=self.ordinary_full_per_fast,full_streak=self.ordinary_full_streak,
-                    every_event=self.fast_every_event)
-            formula=select(formula,d,choices=choices,fast_delays=self.fast_delays,
-                costs=self.ordinary_costs,probability=self.settings['service_quantile'],
-                prefix_caps=dict(gpu_emc=cap,baseline=now+(
-                    d['rtc_latest_submit_step']-step-d['rtc_submit_guard_steps'])*period
-                    if d.get('rtc_latest_submit_step') is not None else float('inf')))
-        if self.critical_high:formula=critical_high(formula,d)
+        base=d
+        planning_profile=self.clocks.profile
+        d,formula,cap,guard,submit=self._service_candidates(base,now=now,step=step,item=item,
+            rtc_delay_steps=rtc_delay_steps,entry_profile=planning_profile)
+        idle_budget=None
+        if (self.recovery_budget and planning_profile!='deep_idle'
+                and not d.get('visual_refresh') and not d.get('safe_refresh')):
+            idle=self._service_candidates(base,now=now,step=step,item=item,
+                rtc_delay_steps=rtc_delay_steps,entry_profile='deep_idle')
+            remaining=self._prepare_time(idle[1])-now
+            # A new downclock must acknowledge before its planned restoration.
+            # Below one control tick, preparation is already due this tick.
+            admitted=(remaining+1e-9>=self.settings['minimum_low_idle_seconds']
+                and remaining+1e-9>=period)
+            idle_budget=dict(policy='recovery_budget_v3',admitted=admitted,
+                current_profile=planning_profile,entry_profile='deep_idle',
+                original_latest_start=self._prepare_time(formula),
+                recovery_latest_start=self._prepare_time(idle[1]),
+                recovery_service_seconds=idle[1]['selected']['service_seconds'],
+                predicted_gap_seconds=remaining,minimum_gap_seconds=self.settings['minimum_low_idle_seconds'],
+                down_ack_poll_seconds=period,compute_profile=idle[1]['selected']['profile'],
+                deadline=base['deadline'],reason='recovery_budget_fits' if admitted else 'insufficient_recovery_gap')
+            if admitted:
+                d,formula,cap,guard,submit=idle
+                planning_profile='deep_idle'
         if d.get('critical_freshness'):
             # An extra observation uses its own chosen HIGH mode's budget;
             # the normal policy retains its original medium prepare anchor.
@@ -248,10 +302,10 @@ class ThreeFullRuntime(LowFullRuntime):
             # When a clock change is needed, start its preparation in the
             # existing window. Only submit this tick after a timely real ack.
             # At an already-ready frequency, bound the early submission itself.
-            if self.clocks.profile==chosen['profile']:due=startup['floor_allowed']
+            if planning_profile==chosen['profile']:due=startup['floor_allowed']
         if d.get('first_refresh_cap'):
             d['first_refresh_cap']=dict(d['first_refresh_cap'],latest_start=chosen['first_cap'],
-                recovery_ticks=int(self.clocks.profile!=chosen['profile']))
+                recovery_ticks=int(planning_profile!=chosen['profile']))
         expected_start=d['deadline']-chosen['service_seconds']-self.margin.seconds
         constraint='service_deadline'
         chosen_cap=cap if medium_chosen else now+(d['rtc_latest_submit_step']-step-d['rtc_submit_guard_steps'])*period if d.get('rtc_latest_submit_step') is not None else float('inf')
@@ -271,6 +325,9 @@ class ThreeFullRuntime(LowFullRuntime):
             rtc_latest_submit_step=submit if medium_chosen else d['rtc_latest_submit_step'],
             rtc_submit_guard_steps=guard if medium_chosen else d['rtc_submit_guard_steps'],
             deadline_already_unreachable=now+chosen['service_seconds']+self.margin.seconds>d['deadline'])
+        if idle_budget is not None:d['continue_recovery_budget']=idle_budget
+        if self.recovery_budget:
+            d.update(current_profile=self.clocks.profile,planning_entry_profile=planning_profile)
         if startup is not None:d['start_point_rounding']=startup
         budget_policy=formula.get('budget_policy',formula['policy'])
         if budget_policy=='critical_fast_own_budget_v1':
@@ -385,8 +442,44 @@ class ThreeFullRuntime(LowFullRuntime):
                 score=request['safe_failure_probe']['cumulative_score'],
                 threshold=request['safe_failure_probe']['threshold'])
 
+    def _visual_high_plan(self,decision):
+        # Preserve an already requested emergency HIGH recovery, but replace
+        # every ordinary/medium plan, including one awaiting acknowledgement.
+        if (self.recovering_plan is not None
+                and self.recovering_plan.get('visual_refresh')
+                and self.recovering_plan.get('compute_profile')=='baseline'):
+            return dict(self.recovering_plan)
+        self.recovering_plan=None
+        self.recovery_target=None
+        now=time.monotonic()
+        period=decision['estimated_control_period_seconds']
+        service=self._high_service_budget(self.clocks.profile,period)
+        selected=dict(profile='baseline',mode='Full',service_seconds=service,
+            latest_start=now,history='hot' if self.clocks.profile=='baseline' else 'recovery')
+        d=dict(decision,visual_refresh=dict(self.visual_pending),
+            compute_profile='baseline',current_profile=self.clocks.profile,
+            planning_entry_profile=self.clocks.profile,service_seconds=service,
+            service_budget_history=selected['history'],rtc_delay_steps=0,
+            rtc_latest_submit_step=None,rtc_submit_guard_steps=0,
+            latest_start=now,decision_monotonic=now,start_now=True,wait_seconds=0.,
+            start_constraint='visual_alarm_full_high',
+            deadline_already_unreachable=now+service+self.margin.seconds>decision['deadline'],
+            three_frequency_formula=dict(policy='visual_alarm_full_high',selected=selected,
+                candidates=[selected],reason='visual_monitor',energy_used_for_selection=False),
+            low_full_formula=dict(policy='visual_alarm_full_high',selected=selected))
+        for key in ('fast_start_budget','continue_recovery_budget','critical_high_prepare_anchor',
+                    'energy_prepare_anchor','start_point_rounding','m3_fast_formula'):
+            d.pop(key,None)
+        self.plan=d
+        return d
+
     def control_clocks(self,decision,*,inflight):
-        if not inflight and self.visual_pending is not None:
+        if self.recovery_budget and not inflight and self.visual_pending is not None:
+            self.clocks.poll()
+            decision=self._visual_high_plan(decision)
+            if self.clocks.pending is not None:
+                return dict(decision,start_now=False,clock_wait=True)
+        elif not inflight and self.visual_pending is not None:
             # A CNN alarm can arrive while a Fast request is waiting for clocks.
             # The cached plan must carry it too: recovery returns that plan,
             # and stop-and-replan requires an unguided Full observation.
@@ -438,18 +531,18 @@ class ThreeFullRuntime(LowFullRuntime):
             return decision
         wait=decision['latest_start']-decision['decision_monotonic']
         threshold=self.settings['minimum_low_idle_seconds']
-        # A newly admitted short gap must not introduce an unbudgeted clock-ACK
-        # control tick. That would advance Full and can change MID/HIGH choice.
-        # Existing >=200ms behavior is retained; shorter gaps reuse an already
-        # planned compute-frequency change. History bins stay at0.2/1s.
         short=threshold<.2 and wait<.2
         budgeted_change=decision.get('compute_profile') not in (None,self.clocks.profile)
-        can_lower=not short or budgeted_change
+        # The new plan has already budgeted entry from deep idle, including
+        # restoration, acknowledgement, RTC bounds and unchanged deadlines.
+        can_lower=(bool(decision.get('continue_recovery_budget',{}).get('admitted'))
+            if self.recovery_budget else not short or budgeted_change)
         decision['continue_idle_gate']=dict(predicted_gap_seconds=wait,minimum_gap_seconds=threshold,
             current_profile=self.clocks.profile,short_gap=short,
             planned_compute_profile=decision.get('compute_profile'),
             existing_clock_change=budgeted_change,
-            reason='existing_clock_budget' if short and can_lower else 'extra_ack_tick_not_budgeted' if short else 'original_idle_rule',
+            reason='recovery_budget_v3' if self.recovery_budget else
+                'existing_clock_budget' if short and can_lower else 'extra_ack_tick_not_budgeted' if short else 'original_idle_rule',
             downclock=self.clocks.profile!='deep_idle' and wait>=threshold and can_lower)
         if decision['continue_idle_gate']['downclock']:
             self.clocks.switch('deep_idle')

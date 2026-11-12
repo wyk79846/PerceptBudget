@@ -30,6 +30,8 @@ def main():
     parser.add_argument('--full-energy',action='store_true',help='At the original Full preparation trigger, compare complete service and remaining Continue energy for HIGH/MID')
     parser.add_argument('--idle-min-ms',type=int,choices=(40,50,100,150,200),
         help='Minimum predicted Continue gap before entering306MHz; with --full-frequency-pair compare the reference threshold against this value')
+    parser.add_argument('--strict-idle-threshold',action='store_true',
+        help='Budget complete idle recovery before the configured threshold; CNN alarms override ordinary plans with high-frequency Full. Omit for frozen evaluations')
     parser.add_argument('--idle-reference-ms',type=int,choices=(100,200),default=200,
         help='Reference for an idle threshold pair;200 reproduces the original comparison')
     parser.add_argument('--ordinary-fast',action='store_true',help='Replace one ordinary Full with reduced-input Fast; keep Full schedule/frequency, then require Full')
@@ -167,6 +169,8 @@ def main():
         parser.error('--idle-reference-ms requires --idle-min-ms and --full-frequency-pair')
     if args.idle_min_ms is not None and (not args.three_frequency or args.acceptance_group!='m3' or args.full_energy or args.continue_overhead_pair):
         parser.error('--idle-min-ms requires three-frequency M3, without energy-selection or capture comparisons')
+    if args.strict_idle_threshold and args.idle_min_ms is None:
+        parser.error('--strict-idle-threshold requires --idle-min-ms')
     if args.full_energy and (not args.three_frequency or args.acceptance_group!='m3' or args.ordinary_fast or args.continue_overhead_pair):
         parser.error('--full-energy requires three-frequency M3, without Fast or capture changes')
     if args.ordinary_fast and (not args.three_frequency or args.acceptance_group!='m3' or args.full_frequency_pair or args.continue_overhead_pair):
@@ -379,7 +383,7 @@ def main():
                    m4_policy_revision=ENERGY_POLICY)
     if args.idle_min_ms is not None:
         settings['timing']['minimum_low_idle_seconds']=args.idle_min_ms/1000
-        cfg['m3_short_idle_policy']='reuse_planned_ack_v1'
+        cfg['m3_short_idle_policy']='recovery_budget_v3' if args.strict_idle_threshold else 'reuse_planned_ack_v1'
     pair=bool(args.full_frequency_pair or args.continue_overhead_pair or args.ordinary_fast_pair or args.request_capture_pair or args.visual_monitor_pair)
     variant_count=len(cfg['m4_diagnostic_variants']) if pair and cfg.get('m4_diagnostic_variants') else 2
     if args.ordinary_fast_pair:cfg['m4_common_low_tail_seconds']=3.
@@ -523,6 +527,7 @@ def main():
             if args.three_frequency:command.append('--three-frequency')
             if args.full_energy:command.append('--full-energy')
             if args.idle_min_ms is not None:command.extend(['--idle-min-ms',str(args.idle_min_ms)])
+            if args.strict_idle_threshold:command.append('--strict-idle-threshold')
             if args.idle_reference_ms!=200:command.extend(['--idle-reference-ms',str(args.idle_reference_ms)])
             if args.ordinary_fast:command.extend(['--ordinary-fast','--ordinary-fast-tokens',str(args.ordinary_fast_tokens)])
             if args.ordinary_fast_view!='dual':command.extend(['--ordinary-fast-view',args.ordinary_fast_view])
