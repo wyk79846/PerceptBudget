@@ -450,8 +450,10 @@ class ThreeFullRuntime(LowFullRuntime):
     def arm_visual_alarm(self, sample):
         if self.visual_response_enabled and sample.get('alarm') and self.visual_pending is None:
             self.visual_pending=dict(sample_id=sample['sample_id'],sample_step=sample['step'],
-                request_step=sample['step'],observed_monotonic=sample['acquisition']['stop_monotonic'],
+                request_step=sample.get('applied_step',sample['step']),observed_monotonic=sample['acquisition']['stop_monotonic'],
                 reason=sample['reason'])
+            if sample.get('background'):
+                self.visual_pending['applied_step']=sample['applied_step']
 
     def requested(self,request):
         if self.clocks.pending is not None or self.clocks.profile=='deep_idle':

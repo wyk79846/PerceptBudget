@@ -325,6 +325,17 @@ def audit(run):
                 check('cnn_temporal_observable_inputs',sample.get('temporal_previous_step')==(prior['step'] if prior else sample['step'])
                     and eq(sample.get('gripper_features'),[width/.08,(width-old_width)/.08])
                     and sample.get('network_input_shape',[0,0])[1]==6,sample.get('sample_id'))
+            if cfg.get('visual_monitor',{}).get('background'):
+                applied=sample.get('applied_step',-1)
+                active_controls=[r for r in controls if sample['step']<=r['step']+1<=applied]
+                next_action=by_step.get(applied,{})
+                check('cnn_background_result_lifecycle',sample.get('background') is True
+                    and applied>=sample['step']
+                    and sample.get('submitted_monotonic',-1)>=acquired.get('stop_monotonic',float('inf'))
+                    and sample.get('completed_monotonic',-1)>=sample.get('submitted_monotonic',float('inf'))
+                    and sample.get('applied_monotonic',-1)>=sample.get('completed_monotonic',float('inf'))
+                    and (not next_action or sample['applied_monotonic']<=next_action['action_start_monotonic'])
+                    and not any(r['action'][6]<=-.2 for r in active_controls),sample.get('sample_id'))
             probabilities=np.asarray(sample.get('probabilities',[]))
             valid=(probabilities.shape==(2,) and np.all(np.isfinite(probabilities))
                 and np.all(probabilities>=0) and np.all(probabilities<=1)
@@ -766,7 +777,8 @@ def audit(run):
                         and solver['executed']==s==g['executed_steps']
                         and g.get('old_tail_policy')=='discard_failed_reference'
                         and request['m3_fast_choice']['mode']=='Full',pid)
-                    check('visual_stop_no_old_actions_until_ready',stopped.get('step')==origin==response.get('sample_step')
+                    apply_step=response.get('applied_step',response.get('sample_step'))
+                    check('visual_stop_no_old_actions_until_ready',stopped.get('step')==origin==apply_step
                         and stopped.get('resume_step')==origin and stopped.get('old_actions_executed')==0
                         and stopped.get('simulation_frozen') is True and end>=begin
                         and request['observation_monotonic']>=begin
@@ -1291,7 +1303,7 @@ def audit(run):
                         observed=next((e for e in events if e.get('event')=='visual_monitor'
                             and e.get('sample_id')==proof['sample_id']),{})
                         valid_cap=(cfg.get('visual_monitor',{}).get('mode')=='refresh'
-                            and observed.get('alarm') is True and request_step==observed.get('step')
+                            and observed.get('alarm') is True and request_step==observed.get('applied_step',observed.get('step'))
                             and proof['sample_step']==observed.get('step')
                             and proof['observed_monotonic']==observed.get('acquisition',{}).get('stop_monotonic')
                             and proof['observed_monotonic']<request['observation_monotonic']
@@ -1368,7 +1380,7 @@ def audit(run):
                     observed=next((s for s in visual_samples if s.get('sample_id')==interrupted.get('sample_id')), {})
                     check('cnn_inflight_stop_not_async_history',cnn_settings
                         and observed.get('alarm') is True
-                        and interrupted.get('step')==observed.get('step')
+                        and interrupted.get('step')==observed.get('applied_step',observed.get('step'))
                         and request.get('delay_queue_observed') is False
                         and bool(g.get('delay_history_excluded_reason')),pid)
                 if g.get('visual_stop_replan'):
