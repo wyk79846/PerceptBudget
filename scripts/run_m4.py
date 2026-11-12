@@ -95,8 +95,6 @@ def main():
         help='Check a near-empty closed hand lifting; at most2 extra wrist samples per closing cycle')
     parser.add_argument('--grip-cnn-model',type=Path,
         help='Opt-in CPU wrist occupancy CNN; samples closure and carrying, including during inference')
-    parser.add_argument('--grip-cnn-background',action='store_true',
-        help='Run the same CPU CNN in a worker; adopt results on the control thread')
     parser.add_argument('--visual-monitor-pair',action='store_true',
         help='Compare visual monitoring off/on with one resident model')
     parser.add_argument('--full-approach-delta',type=float,
@@ -114,8 +112,6 @@ def main():
     parser.add_argument('--environment-cache-from',type=Path,help='Reuse a passed identical M4 task environment preflight')
     parser.add_argument('--run-dir',type=Path,help=argparse.SUPPRESS)
     args=parser.parse_args()
-    if args.grip_cnn_background and not args.grip_cnn_model:
-        parser.error('--grip-cnn-background requires --grip-cnn-model')
     if args.grip_cnn_model and (not args.visual_monitor or args.visual_grasp_check):
         parser.error('--grip-cnn-model requires --visual-monitor and replaces --visual-grasp-check')
     if args.visual_grasp_check and (not args.visual_monitor or args.visual_detector!='updated_reference'):
@@ -254,7 +250,6 @@ def main():
                 checkpoint=str(args.grip_cnn_model.resolve()),device='cpu',
                 sampling='closing_and_carrying_including_inflight')
             cfg['visual_monitor_method']='grip_occupancy_cnn'
-            if args.grip_cnn_background:cfg['visual_monitor']['background']=True
         if args.visual_monitor_pair:
             cfg['m4_visual_monitor_pair']=True
             cfg['m4_visual_monitor_settings']=dict(cfg['visual_monitor'])
@@ -518,7 +513,6 @@ def main():
             if args.visual_monitor:command.extend(['--visual-monitor',args.visual_monitor,'--visual-response',args.visual_response,'--visual-detector',args.visual_detector])
             if args.visual_grasp_check:command.append('--visual-grasp-check')
             if args.grip_cnn_model:command.extend(['--grip-cnn-model',str(args.grip_cnn_model.resolve())])
-            if args.grip_cnn_background:command.append('--grip-cnn-background')
             if args.visual_monitor_pair:command.append('--visual-monitor-pair')
             if args.full_approach_delta is not None:command.extend(['--full-approach-delta',str(args.full_approach_delta)])
             if args.low_full:command.append('--low-full')
