@@ -1,0 +1,77 @@
+{
+  "scope": "Direct mechanism-one rule development and numerical threshold calibration for the accepted M4 profile",
+  "mechanism1_development_seeds": [
+    7,
+    17,
+    27,
+    67,
+    79,
+    109
+  ],
+  "groups": [
+    {
+      "seeds": [
+        7
+      ],
+      "init_state_index": 0,
+      "role": "Original event, critical-phase and response-deduplication development; confirmation/turn-threshold candidate comparisons",
+      "reference": "docs/CRITICAL_FORECAST_REDESIGN_20261104.md"
+    },
+    {
+      "seeds": [
+        17,
+        27,
+        67,
+        79,
+        109
+      ],
+      "init_state_index": 1,
+      "episodes_per_seed": {
+        "17": 40,
+        "27": 40,
+        "67": 40,
+        "79": 40,
+        "109": 40
+      },
+      "episodes_total": 200,
+      "role": "Pooled P90 calibration of the four motion-change and aligned plan-disagreement thresholds; subsequent development checks",
+      "uses_success_labels_for_thresholds": false,
+      "per_seed_thresholds": false,
+      "source_index": "/home/wyk/workspace/任务产出/perceptbudget/M4/20261107T133827.733437Z-critical-high-mixed-expansion3-seeds/results.json",
+      "thresholds_retained_in_m4_final": {
+        "translation_change": 0.2574498897650787,
+        "rotation_change": 0.03558379266454035,
+        "translation_disagreement": 0.7609199197775741,
+        "rotation_disagreement": 0.07668477027996262
+      },
+      "references": [
+        "scripts/summarize_action_signals.py",
+        "docs/ACTION_SIGNAL_EXPERIMENT_20261109.md",
+        "docs/MECHANISM1_BASE_PARAMETER_CALIBRATION.md"
+      ]
+    }
+  ],
+  "cnn_is_separate": {
+    "training_seeds": [
+      27,
+      67
+    ],
+    "calibration_seed": 79,
+    "reference": "docs/M4_ACCEPTANCE_FINAL.md",
+    "init_state_index": 1,
+    "validation_seed": 79,
+    "offline_test_seed": 109,
+    "offline_test_used_for_weight_updates": false,
+    "training_plan": "/home/wyk/workspace/任务产出/perceptbudget/M4/视觉异常监测/20261111T171033Z-夹爪持物识别_时序与夹口增强/plan.json",
+    "training_summary": "/home/wyk/workspace/任务产出/perceptbudget/M4/视觉异常监测/20261111T171033Z-夹爪持物识别_时序与夹口增强/training/summary.json"
+  },
+  "scope_note": "This list records direct rule-development and parameter-calibration inputs. It does not certify other observed evaluation seeds as untouched holdouts or enumerate every run used for version selection.",
+  "all_rule_or_model_training_and_calibration_seeds": [
+    7,
+    17,
+    27,
+    67,
+    79,
+    109
+  ]
+}

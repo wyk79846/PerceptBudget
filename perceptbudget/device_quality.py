@@ -391,6 +391,11 @@ def resident_quality(config, directory, kind, *, resume=False, cleanup_gate=None
         graph_audits=[], memory=[], q=5, selection=None,
         scope='task0 calibration; task3 holdout; seed7/init0; no clock changes',
         holdout_policy='Full task3 collected early to avoid reloading, never used to select a camera')
+    m5_states = cfg.get('m5_initial_state_indices')
+    if m5_states is not None and cfg.get('m5_resume_record'):
+        prior = json.loads(Path(cfg['m5_resume_record']).read_text())
+        record.update(episodes=prior['episodes'],
+            previous_model_loads=prior.get('previous_model_loads',0)+prior.get('model_loads',0))
     if cfg.get('m3_margin_scan'):
         record.update(margin_long_run=cfg.get('m3_margin_long_run',False),margin_round=cfg.get('m3_margin_round',1))
     if cfg.get('m3_resume_plan'):
@@ -443,6 +448,10 @@ def resident_quality(config, directory, kind, *, resume=False, cleanup_gate=None
     if cfg.get('m4_enabled'):
         record.update(scope='M4 explicit per-request Full/Fast and joint state selection; actual async RTC',
             m4_enabled=True,visual_comparison=False)
+    if m5_states is not None:
+        record.update(scope='M5 frozen policy; official LIBERO initial states; actual async RTC',
+            seed=cfg['evaluation_seed'], initial_state_indices=m5_states,
+            holdout_policy='Parameters frozen before this evaluation')
     expected = {(s, 0, v) for s, _, v in calibration_plan(kind)}
     completed = {(r['suite'], r['task_id'], r['view']) for r in record['episodes']}
     if calibration_only and expected <= completed:
@@ -487,7 +496,7 @@ def resident_quality(config, directory, kind, *, resume=False, cleanup_gate=None
         with patch.object(base, '_make_snapshot', snapshot):
             mem('before_model_load')
             model = base._load_and_check_model(cfg, torch)
-            record['model_loads'] += 1
+            record['model_loads'] += 0 if cfg.get('m5_model_reused') else 1
             record['mapped_prompt_embedding']=getattr(model._pipe,'_pb_mapped_embedding_record',None)
             from flash_rt.subgraphs.pi05.context_action import enable
             enable(model)
@@ -497,10 +506,20 @@ def resident_quality(config, directory, kind, *, resume=False, cleanup_gate=None
             pending = [(suite, tid) for tid in cohorts for suite in SUITES]
             if task_plan is not None:
                 pending = list(task_plan)
+            if m5_states is not None:
+                from perceptbudget.m5_evaluation import trial_plan
+                pending = trial_plan(pending, m5_states)
             if kind == 'single' and record.get('selection') and not calibration_only:
                 pending.extend((suite, 3) for suite in SUITES)
             while pending:
-                suite, tid = pending.pop(0)
+                current_trial = pending.pop(0)
+                suite, tid = current_trial[:2]
+                if m5_states is not None:
+                    base.INIT_STATE_INDEX = current_trial[2]
+                    cfg['evaluation_init_state_index'] = current_trial[2]
+                    cfg['screen']['init_state_index'] = current_trial[2]
+                    record['current_trial'] = dict(suite=suite,task_id=tid,
+                        initial_state_index=current_trial[2],method=cfg['m5_method'])
                 views = (('full',) if kind == 'full' else
                          ('agent', 'wrist') if tid == 0 else (record['selection'],))
                 if recompute_comparison:
@@ -522,6 +541,11 @@ def resident_quality(config, directory, kind, *, resume=False, cleanup_gate=None
                     views=variants()
                 done = {(r['suite'], r['task_id'], r['view']) for r in record['episodes']}
                 views = tuple(v for v in views if (suite, tid, v) not in done)
+                if m5_states is not None:
+                    from perceptbudget.m5_evaluation import trial_key
+                    done = {trial_key(r) for r in record['episodes']}
+                    views = tuple(v for v in ('full',)
+                        if (suite,tid,current_trial[2],v) not in done)
                 if not views:
                     continue
                 if adapter is not None:
@@ -533,7 +557,8 @@ def resident_quality(config, directory, kind, *, resume=False, cleanup_gate=None
                     mem('resident_banks_retained' if dual_visual else 'old_bank_released',collect=False)
                 base._seed_process(7, np, torch)
                 task = base._load_tasks([tid], [suite])[0]
-                env = base._make_env(env_class, task)
+                if env is None:
+                    env = base._make_env(env_class, task)
                 env._pb_lock_fixtures = True
                 stage_progress('environment_created')
                 direct_eval = bool(cfg.get('m4_skip_eval_calibration'))
@@ -556,7 +581,9 @@ def resident_quality(config, directory, kind, *, resume=False, cleanup_gate=None
                 cfg['screen'].update(suites=[suite], task_ids=[tid])
                 if adapter is None:
                     context_only=bool(cfg.get('m3_ordinary_fast_context'))
-                    if context_only:
+                    if m5_states is not None and getattr(model._pipe,'_pb_context_only',False):
+                        record['full_context_preparation']=dict(reused=True,model_weights_retained=True)
+                    elif context_only:
                         from perceptbudget.context_preparation import prepare_context_only
                         record['full_context_preparation']=prepare_context_only(model,prepared,task['instruction'],torch)
                     else:
@@ -582,7 +609,9 @@ def resident_quality(config, directory, kind, *, resume=False, cleanup_gate=None
                             fast_prepared['state'] = None
                         elif cfg.get('m3_fast_state_dims',32)==8:
                             fast_prepared['state'] = fast_prepared['state'][:8]
-                        if context_only:
+                        if m5_states is not None and getattr(wrist_model._pipe,'_pb_context_only',False):
+                            record['fast_context_preparation']=dict(reused=True,model_weights_retained=True)
+                        elif context_only:
                             record['fast_context_preparation']=prepare_context_only(wrist_model,fast_prepared,task['instruction'],torch)
                         else:
                             base._infer_actions(wrist_model, fast_prepared, task['instruction'], 50, {})
@@ -613,9 +642,11 @@ def resident_quality(config, directory, kind, *, resume=False, cleanup_gate=None
                             pooled_model,fast_prepared,task['instruction'],torch)
                         selector_models={'avgpool':pooled_model,'divprune':wrist_model}
                         mem('selector_contexts_prepared')
-                    record['native_release'] = release_unused_native_expert(model, torch)
+                    if not (m5_states is not None and getattr(model._pipe,'_pb_context_only',False)):
+                        record['native_release'] = release_unused_native_expert(model, torch)
                     if dual_visual:
-                        record['wrist_native_release'] = release_unused_native_expert(wrist_model, torch)
+                        if not (m5_states is not None and getattr(wrist_model._pipe,'_pb_context_only',False)):
+                            record['wrist_native_release'] = release_unused_native_expert(wrist_model, torch)
                     if selector_models is not None:release_unused_native_expert(pooled_model,torch)
                     adapter = OriginalOpenPiRTCAdapter(model, torch, cfg)
                     if selector_models is not None:adapter._external_selector_models=selector_models
@@ -856,6 +887,8 @@ def resident_quality(config, directory, kind, *, resume=False, cleanup_gate=None
                         else 'control_period_calibration.json'), calibration)
                     mem('before_'+suite+str(tid)+view)
                     with (trace_dir/'trace.jsonl').open('w') as stream:
+                        if m5_states is not None:
+                            base._seed_process(cfg['evaluation_seed'],np,torch)
                         start_options={'prepared_start':prepared_start} if prepared_start is not None else {}
                         episode = probe.run_episode(env, task, episode_q, model, stats, child_cfg, np, torch,
                             trace_dir, stream, rtc_adapter=adapter, condition='m2_'+label,
@@ -913,6 +946,9 @@ def resident_quality(config, directory, kind, *, resume=False, cleanup_gate=None
                         record['episodes'][-1].update(episode_geometry(visual_fast_mode,view!='full' or explicit_visual))
                     if record_only:
                         record['episodes'][-1]['action_events'] = str(active/'action_events.json')
+                    if m5_states is not None:
+                        from perceptbudget.m5_evaluation import finish_trial
+                        finish_trial(active,record['episodes'][-1],child_cfg,requests)
                     record['status'] = 'running'
                     save()
                     print('quality_episode='+json.dumps(record['episodes'][-1]), flush=True)
@@ -921,8 +957,9 @@ def resident_quality(config, directory, kind, *, resume=False, cleanup_gate=None
                     active = None
                     record.update(active_run=None,active_group=None)
                     mem('episode_released',collect=False)
-                env.close()
-                env = None
+                if not (m5_states is not None and pending and pending[0][:2] == (suite,tid)):
+                    env.close()
+                    env = None
                 mem('environment_closed')
                 if cleanup_gate and record['render_buffer_cleanup']['errors']:
                     raise RuntimeError('Render buffer cleanup reported errors')

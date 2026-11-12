@@ -444,6 +444,10 @@ def main():
         audits=[];service_ledgers=[]
         from perceptbudget.service_ledger import write_run_ledger
         for row in result['episodes']:
+            if cfg.get('m5_initial_state_indices') is not None:
+                audits.append(row['m5_clock_audit'])
+                service_ledgers.append(row['m5_service_ledger'])
+                continue
             run=Path(row['run']);audit=clock_audit(run)
             _write_json_atomically(run/'m4_clock_audit.json',audit);audits.append(audit)
             if not audit['passed']:raise RuntimeError('M4 frequency/power/restore audit failed')
