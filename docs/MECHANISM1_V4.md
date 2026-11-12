@@ -1,8 +1,10 @@
-# 机制一 v4 最终版
+# 机制一v4历史版本与M4订正
 
-## 当前冻结配置
+2026-11-12：当前M4入口已订正为m4-final-20261112-r1，使用[action_signals_m4_final.json](../action_signals_m4_final.json)，关闭旧夹爪抬起反馈及16步补刷新，保留CNN。下面的v4-final-20261111及其结果属于历史记录。
 
-2026年11月11日按用户决定，在37版上关闭关键动作前16步观测时效补刷新，固定为当前最终v4。唯一正式信号配置为[action_signals_v4.json](../action_signals_v4.json)。`version=paired_action_signals_v3`表示特征计算格式，`release=v4`表示交付版本；不能由前者误认为当前版本仍是v3。
+## 历史冻结配置：v4-final-20261111
+
+2026年11月11日按用户决定，在37版上关闭关键动作前16步观测时效补刷新，固定为当时的最终v4。该历史版本的信号配置为[action_signals_v4.json](../action_signals_v4.json)。`version=paired_action_signals_v3`表示特征计算格式，`release=v4`表示当时的交付版本。
 
 - 保留夹爪切换、减速、转向及同位置新旧动作变化的判断，原有去重和关键等待继续使用。
 - 关闭`critical_freshness_max_age_steps`对应的额外补刷新；这是本次回退项。

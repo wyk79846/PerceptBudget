@@ -149,6 +149,9 @@ def worker(session, method, directory, resume_record=None, task_index=None):
     if method == 'm4_final':
         argv = [item.format(project=str(root), release=str(release_dir))
                 for item in release['arguments']]
+        saved_signals=session/'action_signals.json'
+        if saved_signals.exists():
+            argv[argv.index('--action-signals')+1]=str(saved_signals)
     else:
         argv = ['--acceptance-group','q30','--fixed-q','10','--all-tasks',
                 '--reuse-prefix-graphs','--request-only-images']

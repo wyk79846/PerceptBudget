@@ -32,7 +32,7 @@ def prepare(folder, seed, init, indices=None):
         episodes=len(tasks),command=command,model=saved['model'],visual_monitor=monitor,
         frozen_base_config=saved['base_config'].format(release=saved['release_directory']),
         environment_model_cache_source=saved['environment_model_cache_source'],
-        evaluation_scope='Accepted M4: frozen synchronous CNN, historical V4 signal profile, real asynchronous VLA/control')
+        evaluation_scope='Corrected M4: synchronous CNN, legacy gripper/lift and pre-event renewal disabled, real asynchronous VLA/control')
     (folder/'plan.json').write_text(json.dumps(plan,ensure_ascii=False,indent=2)+'\n')
     wrapper.write_text(
         'from pathlib import Path\nimport sys\n'

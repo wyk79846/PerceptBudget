@@ -1,6 +1,8 @@
 {
-  "release": "m4-final-20261112",
-  "status": "accepted_by_user",
+  "release": "m4-final-20261112-r1",
+  "status": "corrected_pending_evaluation",
+  "previous_release": "m4-final-20261112",
+  "correction": "Disable legacy gripper/lift feedback and 16-step pre-event refresh; retain CNN feedback and the existing event/RTC/device policy",
   "detector_execution": "synchronous_cpu",
   "seed_default": 685001,
   "init_default": 1,
@@ -234,7 +236,9 @@
     "background": false
   },
   "action_signals": "action_signals_m4_final.json",
-  "critical_freshness_max_age_steps": 16,
+  "critical_freshness_max_age_steps": null,
+  "gripper_lift_feedback": false,
+  "post_close_feedback": false,
   "training_seeds": [
     27,
     67
@@ -242,7 +246,8 @@
   "calibration_seed": 79,
   "baseline_tag": "v4-final-20261111",
   "background_experiment_branch": "experiment/grip-background-20261112",
-  "evidence": [
+  "evidence": [],
+  "historical_evidence_before_correction": [
     "/home/wyk/workspace/任务产出/perceptbudget/M4/视觉异常监测/20261112T014705Z-夹爪持物识别_历史低成功率对照_seed547420_40任务",
     "/home/wyk/workspace/任务产出/perceptbudget/M4/视觉异常监测/20261112T025015Z-夹爪持物识别_历史低成功率扩测_两seed80任务"
   ]

@@ -1,6 +1,6 @@
 {
   "phase": "M5",
-  "status": "running",
+  "status": "m4_corrected_pending_restart",
   "protocol": "LIBERO official initial states with the pi0.5 official OpenPI evaluation example",
   "sources": [
     "https://github.com/Lifelong-Robot-Learning/LIBERO",
@@ -151,7 +151,7 @@
     "cnn_init_state_index": 1,
     "cnn_offline_test_seed": 109
   },
-  "candidate_release": "m4-final-20261112",
+  "candidate_release": "m4-final-20261112-r1",
   "execution": "PerceptBudget real asynchronous control with RTC",
   "model": {
     "H": 50,
@@ -222,5 +222,6 @@
     "next_task_after_both_methods": true,
     "description": "For each task: M4 init0..49, then q10 init0..49, then advance to the next task"
   },
-  "systemd_unit": "perceptbudget-m5-seed10-20261112.service"
+  "systemd_unit": "perceptbudget-m5-seed10-20261112.service",
+  "previous_stopped_session": "/home/wyk/workspace/任务产出/perceptbudget/M5/20261112T053437Z-official50-seed10"
 }

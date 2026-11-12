@@ -34,14 +34,16 @@ def prepare(seed):
     development = read(ROOT / 'mechanism1_development.json')
     if seed in development['all_rule_or_model_training_and_calibration_seeds']:
         raise ValueError('Choose a seed outside the recorded development seeds')
+    release=read(ROOT/'m4_final.json')
     stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
-    folder = OUTPUT / 'M5' / f'{stamp}-official50-seed{seed}'
+    folder = OUTPUT / 'M5' / f"{stamp}-official50-seed{seed}-{release['release']}"
     folder.mkdir(parents=True)
+    write(folder/'action_signals.json',read(ROOT/release['action_signals']))
     plan = dict(seed=seed, initial_state_indices=protocol['initial_state_indices'],
         suites=protocol['suites'], task_ids=protocol['task_ids_per_suite'],
         episodes_per_method=protocol['episodes_per_method'], methods=['m4_final','q10'],
         total=protocol['episodes_per_method']*2, created_utc=stamp,
-        release_profile=read(ROOT / 'm4_final.json'), max_steps=protocol['max_control_steps'],
+        release_profile=release, max_steps=protocol['max_control_steps'],
         energy_scope='module_input_task_start_to_terminal; inference drain also reported separately',
         order='For each task: M4 init0..49, then q10 init0..49, then advance to the next task',
         model_lifetime='One resident Full model through all task-paired blocks; restart only for RAM/OOM',
@@ -176,6 +178,8 @@ class Campaign:
                 time.sleep(2)
 
     def run(self):
+        if (self.folder/'stopped.json').exists():
+            raise RuntimeError(read(self.folder/'stopped.json')['reason'])
         if self.plan.get('execution_ready') is False:
             raise RuntimeError('Evaluation is on hold; connect the requested resident task-paired order before launching')
         try:
