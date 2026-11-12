@@ -386,6 +386,14 @@ class ThreeFullRuntime(LowFullRuntime):
                 threshold=request['safe_failure_probe']['threshold'])
 
     def control_clocks(self,decision,*,inflight):
+        if not inflight and self.visual_pending is not None:
+            # A CNN alarm can arrive while a Fast request is waiting for clocks.
+            # The cached plan must carry it too: recovery returns that plan,
+            # and stop-and-replan requires an unguided Full observation.
+            decision=dict(decision,visual_refresh=dict(self.visual_pending))
+            if self.recovering_plan is not None:
+                self.recovering_plan=dict(self.recovering_plan,
+                    visual_refresh=dict(self.visual_pending))
         decision=self._control_full_clocks(decision,inflight=inflight)
         if self.ordinary_fast and not inflight and decision.get('start_now'):
             # Preparation can consume a control step. Recheck only the mode;

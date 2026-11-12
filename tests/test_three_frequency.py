@@ -480,3 +480,41 @@ def test_clock_preparation_rechecks_current_phase_without_moving_full_plan():
     assert result['m3_fast_formula']['mode']=='Full'
     assert result['m3_fast_formula']['observation_step']==31
     assert all(result[k]==v for k,v in d.items())
+
+
+@pytest.mark.parametrize('recovering',[False,True])
+def test_visual_alarm_during_clock_preparation_forces_full(recovering):
+    r=ThreeFullRuntime(dict(config(),m3_ordinary_fast=True,ordinary_fast_costs=ordinary_costs()))
+    d=dict(decision_monotonic=1.,deadline=2.,margin_seconds=.025,latest_start=1.4,
+        compute_profile='gpu_emc',service_seconds=.5,rtc_delay_steps=10,
+        estimated_control_period_seconds=.05,reason='buffer',deadline_already_unreachable=False,
+        start_constraint='service_deadline',start_now=True)
+    r.ordinary_step=31;r.ordinary_phases=[]
+    r.fast_delays={'gpu_emc':5}
+    r.clocks=SimpleNamespace(profile='gpu_emc',pending=None,poll=lambda:None)
+    # Confirm the unchanged normal path would select Fast at this point.
+    with patch.object(r,'_control_full_clocks',side_effect=lambda decision,**kwargs:decision):
+        assert r.control_clocks(dict(d),inflight=False)['m3_fast_formula']['mode']=='Fast'
+        r.visual_pending=dict(sample_id=2,sample_step=31,reason='cnn_confirmed_empty_carry')
+        if recovering:
+            r.recovering_plan=dict(d)
+            r.recovery_target='gpu_emc'
+    result=r.control_clocks(dict(d),inflight=False)
+    assert result['visual_refresh']==r.visual_pending
+    assert result['m3_fast_formula']['mode']=='Full'
+    assert result['m3_fast_formula']['reason']=='visual_monitor'
+    assert all(result[k]==v for k,v in d.items())
+    if recovering:
+        assert r.recovering_plan['visual_refresh']==r.visual_pending
+
+
+def test_visual_alarm_does_not_change_inflight_plan():
+    r=ThreeFullRuntime(config())
+    r.visual_pending=dict(sample_id=2,sample_step=31,reason='cnn_confirmed_empty_carry')
+    r.active_profile='gpu_emc'
+    r.clocks=SimpleNamespace(profile='gpu_emc',pending=None,poll=lambda:None)
+    d=dict(start_now=False)
+    r.recovering_plan=dict(d)
+    assert r.control_clocks(d,inflight=True) is d
+    assert r.recovering_plan==d
+    assert r.visual_pending is not None
