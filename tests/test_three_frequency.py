@@ -363,7 +363,8 @@ def test_idle_threshold_pair_keeps_clock_policy_and_history_bins(reference,candi
 
 
 @pytest.mark.parametrize('strict',[False,True])
-def test_idle_threshold_is_forwarded_to_actual_model_worker(tmp_path,strict):
+@pytest.mark.parametrize('grip_rule',['empty_twice','empty_or_unknown'])
+def test_idle_threshold_is_forwarded_to_actual_model_worker(tmp_path,strict,grip_rule):
     from scripts import run_m4
     cfg=run_m4.load_config(repo_root=run_m4.ROOT)
     from perceptbudget.three_frequency import transition_costs
@@ -379,6 +380,9 @@ def test_idle_threshold_is_forwarded_to_actual_model_worker(tmp_path,strict):
           '--full-frequency-pair','--idle-min-ms','50','--idle-reference-ms','100',
           '--task-indices','2','--start-floor-ms','25']
     if strict:args.append('--strict-idle-threshold')
+    if grip_rule!='empty_twice':
+        args.extend(['--energy-refresh','--visual-monitor','refresh','--grip-cnn-model',str(tmp_path/'cnn.pt'),
+                     '--grip-confirmation',grip_rule])
     with patch('sys.argv',args),patch.object(run_m4,'load_config',return_value=cfg), \
          patch('perceptbudget.three_frequency.transition_costs',return_value=transitions), \
          patch('perceptbudget.three_frequency.preflight'),patch('perceptbudget.clock_access.authorize'), \
@@ -389,6 +393,9 @@ def test_idle_threshold_is_forwarded_to_actual_model_worker(tmp_path,strict):
     assert worker[worker.index('--idle-reference-ms')+1]=='100'
     assert ('--strict-idle-threshold' in worker) is strict
     assert '--full-frequency-pair' in worker and '--three-frequency' in worker
+    if grip_rule!='empty_twice':
+        assert worker[worker.index('--grip-confirmation')+1]==grip_rule
+        assert cfg['visual_monitor']['confirmation_policy']==grip_rule
 
 
 @pytest.mark.parametrize('acknowledged',[True,False])

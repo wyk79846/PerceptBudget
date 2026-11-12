@@ -1,8 +1,8 @@
 {
-  "release": "m4-final-20261112-r2",
+  "release": "m4-final-20261112-r3",
   "status": "corrected_pending_closed_loop",
-  "previous_release": "m4-final-20261112-r1",
-  "correction": "Budget complete recovery before the50ms Continue gate; replace cached ordinary plans with high-frequency Full on CNN alarms. Retain the r1 model, action signals, RTC and CNN weights; ongoing M5 remains frozen at r1.",
+  "previous_release": "m4-final-20261112-r2",
+  "correction": "Retain r2 recovery budgets and emergency high Full. CNN alarms accept empty+empty or empty+unknown in either order; held, ineligible and open-gripper states reset confirmation. Ongoing M5 remains frozen at r1.",
   "detector_execution": "synchronous_cpu",
   "seed_default": 685001,
   "init_default": 1,
@@ -48,7 +48,9 @@
     "--visual-response",
     "stop_and_replan",
     "--grip-cnn-model",
-    "{release}/grip_model.pt"
+    "{release}/grip_model.pt",
+    "--grip-confirmation",
+    "empty_or_unknown"
   ],
   "tasks": [
     [
@@ -225,6 +227,7 @@
     "kind": "cnn_occupancy",
     "interval": 5,
     "confirmation": 2,
+    "confirmation_policy": "empty_or_unknown",
     "device": "cpu",
     "checkpoint": "{release}/grip_model.pt",
     "confidence_threshold": [

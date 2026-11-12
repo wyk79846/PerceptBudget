@@ -324,7 +324,8 @@ def run_episode(env, task, q, model, stats, config, np, torch, run_dir, stream, 
         if settings.get('kind')=='cnn_occupancy':
             from perceptbudget.grip_occupancy import GripOccupancyMonitor
             visual_monitor=GripOccupancyMonitor(settings['checkpoint'],
-                interval=settings['interval'],confirmation=settings['confirmation'])
+                interval=settings['interval'],confirmation=settings['confirmation'],
+                confirmation_policy=settings.get('confirmation_policy','empty_twice'))
         else:
             from perceptbudget.visual_monitor import WristSlipMonitor
             visual_monitor=WristSlipMonitor(interval=settings['interval'],

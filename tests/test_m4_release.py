@@ -53,7 +53,9 @@ def test_cnn_alarm_and_stop_replan_remain_in_release_arguments():
 
 def test_new_release_selects_recovery_budget_and_keeps_pending_status():
     profile,_=release_runtime()
-    assert profile['release']=='m4-final-20261112-r2'
+    assert profile['release']=='m4-final-20261112-r3'
     assert '--strict-idle-threshold' in profile['arguments']
     assert profile['arguments'][profile['arguments'].index('--idle-min-ms')+1]=='50'
     assert profile['status']=='corrected_pending_closed_loop'
+    assert profile['grip_monitor']['confirmation_policy']=='empty_or_unknown'
+    assert profile['arguments'][profile['arguments'].index('--grip-confirmation')+1]=='empty_or_unknown'

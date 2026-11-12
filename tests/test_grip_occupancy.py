@@ -8,9 +8,9 @@ from perceptbudget.grip_occupancy import GripOccupancyMonitor, GripOccupancyCNN,
 IMAGE=np.zeros((256,256,3),dtype=np.uint8)
 
 
-def monitor_with_predictions(probabilities):
+def monitor_with_predictions(probabilities,**kwargs):
     values=iter(probabilities)
-    return GripOccupancyMonitor(predictor=lambda _:torch.tensor([next(values)]),confidence=.95)
+    return GripOccupancyMonitor(predictor=lambda _:torch.tensor([next(values)]),confidence=.95,**kwargs)
 
 
 def control(monitor,step,z=0.,g=1.):
@@ -20,9 +20,9 @@ def control(monitor,step,z=0.,g=1.):
     return state,action
 
 
-def sample(monitor,step,z=0.,g=1.):
+def sample(monitor,step,z=0.,g=1.,eligible=True):
     state,action=control(monitor,step,z,g)
-    return monitor.observe(IMAGE,state,action,step=step)
+    return monitor.observe(IMAGE,state,action,step=step,eligible=eligible)
 
 
 def test_closure_immediately_images_but_empty_approach_is_not_an_alarm():
@@ -59,6 +59,64 @@ def test_held_and_carrying_descent_do_not_trigger_empty_alarm():
     for step,z in [(2,.04),(7,.02),(12,-.01)]:
         row=sample(monitor,step,z)
         assert row['carrying_window'] and not row['alarm']
+
+
+@pytest.mark.parametrize('states',[(a,b) for a in ('empty','unknown','held')
+                                           for b in ('empty','unknown','held')])
+def test_empty_unknown_confirmation_accepts_both_orders_but_requires_one_empty(states):
+    values=dict(empty=[.01,.99],unknown=[.5,.5],held=[.99,.01])
+    monitor=monitor_with_predictions([values[s] for s in states],
+        confirmation_policy='empty_or_unknown')
+    control(monitor,0,g=-1.)
+    assert not sample(monitor,1,z=.03)['alarm']
+    row=sample(monitor,6,z=.04)
+    expected='held' not in states and 'empty' in states
+    assert row['alarm'] is expected
+    assert row['confirmation_policy']=='empty_or_unknown'
+    if expected:
+        assert row['confirmation_states']==list(states)
+        assert row['confirmation_empty_count']>=1
+        assert not monitor.due(11)
+
+
+def test_held_sample_resets_empty_unknown_confirmation():
+    monitor=monitor_with_predictions([[.01,.99],[.99,.01],[.5,.5],[.01,.99]],
+        confirmation_policy='empty_or_unknown')
+    control(monitor,0,g=-1.)
+    assert not sample(monitor,1,z=.03)['alarm']
+    assert sample(monitor,6,z=.04)['confirmation_count']==0
+    assert not sample(monitor,11,z=.04)['alarm']
+    assert sample(monitor,16,z=.04)['alarm']
+
+
+def test_ineligible_sample_resets_empty_unknown_confirmation():
+    monitor=monitor_with_predictions([[.01,.99],[.5,.5],[.5,.5],[.01,.99]],
+        confirmation_policy='empty_or_unknown')
+    control(monitor,0,g=-1.)
+    assert not sample(monitor,1,z=.03)['alarm']
+    assert sample(monitor,6,z=.04,eligible=False)['confirmation_count']==0
+    assert not sample(monitor,11,z=.04)['alarm']
+    assert sample(monitor,16,z=.04)['alarm']
+
+
+def test_empty_before_lift_does_not_confirm_unknown_after_lift():
+    monitor=monitor_with_predictions([[.01,.99],[.5,.5],[.01,.99]],
+        confirmation_policy='empty_or_unknown')
+    control(monitor,0,g=-1.)
+    assert sample(monitor,1,z=.01)['confirmation_count']==0
+    assert not sample(monitor,6,z=.03)['alarm']
+    assert sample(monitor,11,z=.04)['alarm']
+
+
+def test_new_grasp_does_not_reuse_previous_empty_vote():
+    monitor=monitor_with_predictions([[.01,.99],[.5,.5],[.01,.99]],
+        confirmation_policy='empty_or_unknown')
+    control(monitor,0,g=-1.)
+    assert not sample(monitor,1,z=.03)['alarm']
+    control(monitor,2,z=.03,g=-1.)
+    control(monitor,3,z=.03)
+    assert not sample(monitor,8,z=.06)['alarm']
+    assert sample(monitor,13,z=.07)['alarm']
 
 
 @pytest.mark.parametrize('grid',[2,4])

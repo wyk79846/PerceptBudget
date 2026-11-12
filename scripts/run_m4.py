@@ -32,6 +32,8 @@ def main():
         help='Minimum predicted Continue gap before entering306MHz; with --full-frequency-pair compare the reference threshold against this value')
     parser.add_argument('--strict-idle-threshold',action='store_true',
         help='Budget complete idle recovery before the configured threshold; CNN alarms override ordinary plans with high-frequency Full. Omit for frozen evaluations')
+    parser.add_argument('--grip-confirmation',choices=('empty_twice','empty_or_unknown'),default='empty_twice',
+        help='CNN alarm votes: two empty samples, or two non-held samples including at least one empty')
     parser.add_argument('--idle-reference-ms',type=int,choices=(100,200),default=200,
         help='Reference for an idle threshold pair;200 reproduces the original comparison')
     parser.add_argument('--ordinary-fast',action='store_true',help='Replace one ordinary Full with reduced-input Fast; keep Full schedule/frequency, then require Full')
@@ -116,6 +118,8 @@ def main():
     args=parser.parse_args()
     if args.grip_cnn_model and (not args.visual_monitor or args.visual_grasp_check):
         parser.error('--grip-cnn-model requires --visual-monitor and replaces --visual-grasp-check')
+    if args.grip_confirmation!='empty_twice' and not args.grip_cnn_model:
+        parser.error('--grip-confirmation requires --grip-cnn-model')
     if args.visual_grasp_check and (not args.visual_monitor or args.visual_detector!='updated_reference'):
         parser.error('--visual-grasp-check requires --visual-monitor and --visual-detector updated_reference')
     if args.visual_monitor_pair and not args.visual_monitor:
@@ -253,6 +257,8 @@ def main():
             cfg['visual_monitor'].update(kind='cnn_occupancy',version='grip_occupancy_cnn',
                 checkpoint=str(args.grip_cnn_model.resolve()),device='cpu',
                 sampling='closing_and_carrying_including_inflight')
+            if args.grip_confirmation!='empty_twice':
+                cfg['visual_monitor']['confirmation_policy']=args.grip_confirmation
             cfg['visual_monitor_method']='grip_occupancy_cnn'
         if args.visual_monitor_pair:
             cfg['m4_visual_monitor_pair']=True
@@ -521,6 +527,7 @@ def main():
             if args.visual_monitor:command.extend(['--visual-monitor',args.visual_monitor,'--visual-response',args.visual_response,'--visual-detector',args.visual_detector])
             if args.visual_grasp_check:command.append('--visual-grasp-check')
             if args.grip_cnn_model:command.extend(['--grip-cnn-model',str(args.grip_cnn_model.resolve())])
+            if args.grip_confirmation!='empty_twice':command.extend(['--grip-confirmation',args.grip_confirmation])
             if args.visual_monitor_pair:command.append('--visual-monitor-pair')
             if args.full_approach_delta is not None:command.extend(['--full-approach-delta',str(args.full_approach_delta)])
             if args.low_full:command.append('--low-full')

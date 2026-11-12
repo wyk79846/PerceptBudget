@@ -33,13 +33,17 @@ class GripOccupancyMonitor:
     """RGB occupancy during a commanded grasp, independent of simulator labels.
 
     Start imaging on closure, but alarm only after actual upward arm motion.
-    Unknown predictions break confirmation; an opening command resets the cycle.
+    Confirmation can require two empty samples, or allow an empty/unknown pair.
+    An opening command resets the cycle.
     CPU execution keeps the CNN off the VLA's GPU stream during Continue.
     """
     def __init__(self, checkpoint=None, *, interval=5, confirmation=2, predictor=None,
-                 confidence=None):
+                 confidence=None, confirmation_policy='empty_twice'):
         import time
+        if confirmation_policy not in ('empty_twice','empty_or_unknown'):
+            raise ValueError('Unknown grip confirmation policy')
         self.interval=interval;self.confirmation=confirmation
+        self.confirmation_policy=confirmation_policy;self.confirmation_window=[]
         self.close=None;self.last_control=None;self.last_step=None
         self.bad=0;self.alarmed=False;self.samples=[]
         self.predictor=predictor
@@ -65,6 +69,7 @@ class GripOccupancyMonitor:
         g=float(action[6]);z=float(state[2])
         if g<=-.2:
             self.close=None;self.bad=0;self.alarmed=False;self.last_step=None
+            self.confirmation_window.clear()
             self.previous_rgb=None;self.previous_width=None
         elif g>=.2 and self.close is None:
             self.close=dict(step=step,z=self.last_control['z'] if self.last_control else z,
@@ -110,14 +115,28 @@ class GripOccupancyMonitor:
         cutoff=(self.confidence[int(probs[0].argmax())] if isinstance(self.confidence,(list,tuple))
                 else self.confidence)
         stage=bool(self.close['carrying_window'])
-        self.bad=self.bad+1 if eligible and stage and predicted=='empty' else 0
-        alarm=bool(not self.alarmed and self.bad>=self.confirmation)
+        if self.confirmation_policy=='empty_twice':
+            self.bad=self.bad+1 if eligible and stage and predicted=='empty' else 0
+            confirmed=self.bad>=self.confirmation
+        else:
+            if eligible and stage and predicted in ('empty','unknown'):
+                self.confirmation_window.append(predicted)
+                self.confirmation_window=self.confirmation_window[-self.confirmation:]
+            else:
+                self.confirmation_window.clear()
+            self.bad=len(self.confirmation_window)
+            confirmed=(self.bad>=self.confirmation and 'empty' in self.confirmation_window)
+        alarm=bool(not self.alarmed and confirmed)
         if alarm:self.alarmed=True
         row=dict(step=step,eligible=bool(eligible),alarm=alarm,
             reason='cnn_confirmed_empty_carry' if alarm else 'cnn_'+predicted,
             predicted_state=predicted,probabilities=probabilities,
             confidence_threshold=cutoff,class_confidence_thresholds=self.confidence,
             temperature=self.temperature,confirmation_count=self.bad,
+            confirmation_policy=self.confirmation_policy,
+            **(dict(confirmation_states=list(self.confirmation_window),
+                    confirmation_empty_count=self.confirmation_window.count('empty'))
+               if self.confirmation_policy=='empty_or_unknown' else {}),
             temporal_previous_step=previous_step,gripper_width_m=width,
             gripper_features=gripper[0].tolist() if gripper is not None else None,
             close_step=self.close['step'],close_z_m=self.close['z'],
