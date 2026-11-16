@@ -12,7 +12,7 @@ def review_cues(events, *, prediction_id, origin, source_step, period,
     from an overlapping older forecast can still ask for earlier feedback.
     Buffer/RTC admission is outside this cue filter and is never relaxed.
     """
-    if policy not in ('overlap_pacing_v1','overlap_pacing_v2'):
+    if policy not in ('overlap_pacing_v1','overlap_pacing_v2','overlap_pacing_v3'):
         raise ValueError('Unknown feedback policy')
     if (type(minimum_steps) is not int or minimum_steps<1 or period<=0
             or response_seconds<=0 or margin_seconds<0):
@@ -38,6 +38,8 @@ def review_cues(events, *, prediction_id, origin, source_step, period,
                 and abs(e['target_step']-target)<=config.match_steps]
             matched=min(candidates,key=lambda e:abs(e['target_step']-target),default=None)
         consistent=matched is not None
+        if policy=='overlap_pacing_v3' and kind.startswith('gripper_'):
+            consistent=consistent and covered
         if consistent and kind=='turn':
             a=direction(reference['actions'],matched['target_step']-reference['origin'])
             b=direction(actions,target-origin)
@@ -46,8 +48,11 @@ def review_cues(events, *, prediction_id, origin, source_step, period,
                 angle=math.degrees(math.acos(max(-1.,min(1.,cosine))))
             consistent=angle is not None and angle+1e-9<config.turn_degrees
         new_gripper=kind.startswith('gripper_') and covered and matched is None
-        keep_gripper=policy=='overlap_pacing_v2' and kind.startswith('gripper_')
-        first_contact=policy=='overlap_pacing_v2' and prediction_id==0 and kind=='slowdown' and target==first_slowdown
+        # V3 keeps an unmatched/new gripper event, but lets the ordinary
+        # same-kind, +/-match_steps consistency check remove a repeat.
+        keep_gripper=kind.startswith('gripper_') and (policy=='overlap_pacing_v2'
+            or policy=='overlap_pacing_v3' and not consistent)
+        first_contact=policy in ('overlap_pacing_v2','overlap_pacing_v3') and prediction_id==0 and kind=='slowdown' and target==first_slowdown
         approach=kind=='turn' and full_approach_steps is not None and target in full_approach_steps
         reason=('approach_feedback' if approach else 'gripper_feedback' if keep_gripper else 'initial_slowdown_feedback' if first_contact
                 else 'consistent_forecast' if consistent else 'new_gripper_transition' if new_gripper

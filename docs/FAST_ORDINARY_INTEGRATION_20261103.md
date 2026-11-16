@@ -326,3 +326,43 @@ Object0提示早期Fast或交接时机值得检查；Object5/Goal5纯Full仍失�
 全部5次尝试能量822.572→506.258J，任务时间68.911→41.448s；变化包括三个超时被修复的收益，不作为总体能效提升比例。该结果仅是开发5例验证，不替换seed17的33/40，也不称为新的40任务成功率。
 
 [固定计划与执行命令](/home/wyk/workspace/任务产出/perceptbudget/M4/20261106T053022.501676Z-full-approach-seed27-07cf77ff/plan.json) · [逐任务结果](/home/wyk/workspace/任务产出/perceptbudget/M4/20261106T053022.501676Z-full-approach-seed27-07cf77ff/results.md) · [介入时机和抓松次数对照](/home/wyk/workspace/任务产出/perceptbudget/M4/20261106T053022.501676Z-full-approach-seed27-07cf77ff/comparison.json)
+
+
+## 2026-11-06：下探首版40任务退化，修正刷新与质量选择的耦合
+
+同seed17/init1、参数冻结、每任务一次，首版下探结果32/40，原Full/Fast为33/40。本轮不替换工作锚点。
+
+|任务集|原Full/Fast|首版下探|
+|---|---:|---:|
+|Spatial|9/10|9/10|
+|Object|7/10|8/10|
+|Goal|8/10|10/10|
+|LIBERO-10|9/10|5/10|
+
+全部尝试任务＋在途推理能量5064.752→5447.248J，增加7.55%；每成功任务153.477→170.226J。首版增加了Full，但未取得全局收益。
+
+接入问题：`downward_approach`同时绕过普通转向过滤、反馈一致性过滤，再强制选择Full。原来只需正常执行的平滑下探被提升成新截止点，改变了观测与RTC衔接。Long0/6/7首轮刷新由33/29/14步变成12/8/10步；例如Long0的转向只有15.2度，仍被新规则强制提前刷新。全部Long初始机械臂state和bootstrap原始动作逐项相同。Long3首轮时机没变，同图、同噪声、同旧动作和相同RTC步数的首个Fast原始输出仍有最大0.00792差异，这一数值来源尚未单独定位，不能把所有退化归因于同一个条件。
+
+已修正为`mode_only_v2`：恢复原普通/反馈过滤，下探元数据只在本来要刷新的时刻选择Full；已执行的下探目标不再拦截Fast。阈值仍为0.1，无seed或任务编号分支。82项相关CPU检查通过，修正后闭环待开发集验证；32/40是修正前结果。此次用seed17记录排查实现问题，没有按该组调整阈值。
+
+评测提速：内存足够时复用两套CUDA图，保留900/768MiB内存保护。最后30任务没有再重载模型，图准备中位数6.1秒；该批原有额外控制周期校准共129.3秒、图准备后至回合前约82.8秒。今后M4入口默认跳过12步速度探测及各3次Full/Fast计时，保留标准环境初始化和必要的CUDA图准备。初始步长用LIBERO设定的0.05秒、推理成本用已有表；进入正式回合后继续按实际记录更新。记录区分stored prior与现场测量。M1/M2历史测量入口不变，FlashRT未改。
+
+首轮两次内存保护后保留有效结果；为改善缓存复用又在任务边界续跑一次，实际4次模型加载。所有40项均保留，零断供，原回合与输入检查通过，频率已恢复。
+
+[首版40任务结果](/home/wyk/workspace/任务产出/perceptbudget/M4/20261106T054757.215511Z-full-approach-seed17-all40-b3dae820/results.md) · [逐任务/home/wyk/workspace/任务产出/perceptbudget/M4/20261106T054757.215511Z-full-approach-seed17-all40-b3dae820/results.csv](/home/wyk/workspace/任务产出/perceptbudget/M4/20261106T054757.215511Z-full-approach-seed17-all40-b3dae820/results.csv) · [原始记录](/home/wyk/workspace/任务产出/perceptbudget/M4/20261106T061156.887555Z-acceptance-m3-80bf1a0f/recording.json)
+
+
+## 2026-11-06：开发与冻结评测、重复性排查
+
+拆分候选在seed27原5项2/5，未采用；随后恢复seed17测试前已存在的joint_v1，阈值0.1不变。关闭额外校准后，seed27原5项5/5、Long8/10，共13/15。冻结规则后seed37/init2全40为30/40（8/7/10/5），一次模型加载，全部失败保留。这套下探联合规则未替换原33/40工作锚点；后续不得针对seed17/37调整策略。
+
+重复性排查：774次已提交预测未发现过期前缀索引错误。同seed27的两批原5项均5/5；其中4例Fast输入像素、state、噪声和旧动作相同，实际7维控制输出最大差约0.004~0.005，原始32维/7维动作最大差约0.008~0.011；两次加载autotune选择不同。另用同一保存输入临时heuristic-first重放两次，连续3次、穿插另一任务再切回及跨加载输出差均0，所测同进程KV差0。固定算法诊断没有改生产配置或FlashRT；这份输入没有复现缓存串扰，尚不能据此解释全部长任务退化。
+
+[seed37原始结果](/home/wyk/workspace/任务产出/perceptbudget/M4/20261106T070841Z-joint-seed37-all40-9ef20633/results.json) · [固定输入重复结果](/home/wyk/workspace/任务产出/perceptbudget/M4/20261106-eval-repeatability/summary.json)。
+
+
+## 2026-11-06：seed37/init2纯Full长任务对照
+
+用户要求关闭Fast，沿用原动态刷新、RTC及三频调度，H50/N5、BF16、state开启，额外下探触发关闭。LIBERO-10十任务9/10，仅task3超时；成功步数依次为task0=316、1=255、2=250、4=214、5=336、6=504、7=244、8=383、9=244。129次Full、零Fast、零断供，一次模型加载，未额外校准。任务＋在途能量2276.761J，任务实耗合计182.330s。
+
+同seed/init，先前新增下探的混合方案5/10；原交替方案停测时4/7，本次纯Full相同前7为6/7。纯Full能跑好这组长任务，下一步应优先排查Fast及其与刷新/RTC的组合。上述为独立加载批次，未将差距全部归因视觉压缩。[完整结果](/home/wyk/workspace/任务产出/perceptbudget/M4/20261106T081003Z-full-only-long-seed37-8abb711a/results.json) · [逐任务表](/home/wyk/workspace/任务产出/perceptbudget/M4/20261106T081003Z-full-only-long-seed37-8abb711a/progress.md)。

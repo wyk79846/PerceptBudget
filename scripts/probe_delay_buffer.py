@@ -40,6 +40,25 @@ def refresh_due(step, previous_request_step, q, policy):
     raise ValueError('unknown refresh policy')
 
 
+def rtc_prefix_rejection(config, delay, executed, *, history_schedule):
+    """Record a fixed configuration's infeasible trial without clamping RTC d."""
+    horizon = config['H']
+    feasible = (0 <= delay <= horizon-executed if history_schedule
+                else delay <= executed <= horizon-delay)
+    if feasible:
+        return None
+    if (config.get('rtc_infeasible_policy') == 'end_episode' and history_schedule
+            and 0 <= executed < horizon and delay > horizon-executed):
+        return dict(terminal_status='rtc_infeasible',
+                    reason='estimated_delay_exceeds_remaining_actions',
+                    delay_estimate_steps=delay, executed_steps=executed,
+                    horizon=horizon, remaining_actions=horizon-executed,
+                    predicted_uncovered_steps=delay-(horizon-executed),
+                    inference_submitted=False, delay_clamped=False)
+    raise RuntimeError(f'RTC infeasible before inference: d={delay}, '
+                       f's={executed}, H={horizon}')
+
+
 
 
 def commit(queue, actions, origin, step, prediction_id, raw_actions=None):
@@ -468,11 +487,14 @@ def run_episode(env, task, q, model, stats, config, np, torch, run_dir, stream, 
                 delay = request['rtc_wait_prefix']['selected_delay_steps']
             if visual_replan:
                 delay=0
-            feasible = (0 <= delay <= config['H'] - executed if delay_queue is not None
-                        else delay <= executed <= config['H'] - delay)
-            if not feasible:
-                raise RuntimeError(f'RTC infeasible before inference: d={delay}, '
-                                   f's={executed}, H={config["H"]}')
+            rejection = rtc_prefix_rejection(config, delay, executed,
+                                             history_schedule=delay_queue is not None)
+            if rejection is not None:
+                base._trace(stream, 'rtc_prefix_rejected', step=step, **rejection)
+                return None, dict(rejection, prediction_id=request['prediction_id'],
+                                  observation_step=step,
+                                  observation_monotonic=observation_started,
+                                  input_ready_monotonic=request['input_ready_monotonic'])
             old_origin = queue[step][2]
             if executed != step - old_origin:
                 raise RuntimeError('RTC executed-prefix length does not match queued chunk origin: '
@@ -737,7 +759,9 @@ def run_episode(env, task, q, model, stats, config, np, torch, run_dir, stream, 
                     if future is None:
                         prefix_rejection = current_request
                         frames.pop()  # No action was executed for this tick.
-                        status = 'infeasible_prefix_plan'
+                        if capture is not None:
+                            capture.frame_steps.pop()
+                        status = current_request.get('terminal_status', 'infeasible_prefix_plan')
                         break
                     if synchronous:
                         future.result()  # Explicit sync diagnostic: no env steps while waiting.

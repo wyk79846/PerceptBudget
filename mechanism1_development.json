@@ -68,10 +68,64 @@
   "scope_note": "This list records direct rule-development and parameter-calibration inputs. It does not certify other observed evaluation seeds as untouched holdouts or enumerate every run used for version selection.",
   "all_rule_or_model_training_and_calibration_seeds": [
     7,
+    8,
     17,
     27,
     67,
     79,
     109
+  ],
+  "withdrawn_experimental_development": [
+    {
+      "seed": 8,
+      "status": "rolled_back",
+      "used_for_current_release": false,
+      "purpose": "Multi-init mechanism calibration and CNN fine-tuning; original r4 retained",
+      "source": "/home/wyk/workspace/任务产出/perceptbudget/M4/实验路径/20261114-multi-init-seed8-v1",
+      "init_splits": {
+        "train": {
+          "task_ids": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6
+          ],
+          "initial_states": [
+            0,
+            10,
+            20,
+            30,
+            40
+          ]
+        },
+        "validation": {
+          "task_ids": [
+            7,
+            8
+          ],
+          "initial_states": [
+            5,
+            15,
+            25,
+            35,
+            45
+          ]
+        },
+        "test": {
+          "task_ids": [
+            9
+          ],
+          "initial_states": [
+            9,
+            19,
+            29,
+            39,
+            49
+          ]
+        }
+      }
+    }
   ]
 }

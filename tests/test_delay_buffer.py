@@ -3,10 +3,36 @@ import unittest
 from scripts.probe_delay_buffer import (
     buffer_count, commit, commit_blended, commit_rtc_fused,
     reference_prefix_count,
+    rtc_prefix_rejection,
 )
 
 
 class DelayBufferTest(unittest.TestCase):
+    def test_infeasible_static_trial_keeps_full_delay_and_is_not_batch_error(self):
+        result = rtc_prefix_rejection({'H':50,'rtc_infeasible_policy':'end_episode'},
+                                      11,40,history_schedule=True)
+        self.assertEqual(result['terminal_status'],'rtc_infeasible')
+        self.assertEqual(result['delay_estimate_steps'],11)
+        self.assertEqual(result['remaining_actions'],10)
+        self.assertEqual(result['predicted_uncovered_steps'],1)
+        self.assertFalse(result['inference_submitted'])
+        self.assertFalse(result['delay_clamped'])
+        import json
+        self.assertEqual(json.loads(json.dumps(result))['delay_estimate_steps'],11)
+        self.assertIsNone(rtc_prefix_rejection({'H':50,'rtc_infeasible_policy':'end_episode'},
+                                              10,40,history_schedule=True))
+
+    def test_invalid_rtc_input_and_existing_default_still_raise(self):
+        for config,delay,executed,history in [
+            ({'H':50},11,40,True),
+            ({'H':50,'rtc_infeasible_policy':'end_episode'},-1,40,True),
+            ({'H':50,'rtc_infeasible_policy':'end_episode'},11,50,True),
+            ({'H':50,'rtc_infeasible_policy':'end_episode'},11,40,False),
+        ]:
+            with self.subTest(delay=delay,executed=executed,history=history):
+                with self.assertRaisesRegex(RuntimeError,'RTC infeasible before inference'):
+                    rtc_prefix_rejection(config,delay,executed,history_schedule=history)
+
     def test_blend_accepts_real_numpy_model_outputs(self):
         import numpy as np
         queue = {}

@@ -52,7 +52,7 @@ def point_history_at_decision(commits, by_id, step, now, cfg):
         kinds = timing.get('candidate_event_kinds') or []
         if cfg.get('m3_event_coverage_mode', 'event_only') == 'event_only':
             if timing.get('reason') != 'action_event' or (
-                    timing.get('arrival_lateness_seconds') and cfg.get('m3_feedback_policy') != 'overlap_pacing_v2'):
+                    timing.get('arrival_lateness_seconds') and cfg.get('m3_feedback_policy') not in ('overlap_pacing_v2','overlap_pacing_v3')):
                 continue
         else:
             if commit['commit_step'] < request['observation_step']:
@@ -275,6 +275,54 @@ def audit_fast_formula(formula, decision, costs, previous_mode):
     return failures
 
 
+def cnn_confirmation_from_record(samples, settings):
+    """Reconstruct confirmation from predictions, without trusting saved counters."""
+    policy=settings.get('confirmation_policy','empty_twice')
+    required=settings['confirmation']
+    window=[]
+    count=0
+    for sample in samples:
+        predicted=sample['predicted_state']
+        eligible=sample.get('eligible',False) and sample.get('carrying_window',False)
+        if policy=='empty_or_unknown':
+            window=(window+[predicted])[-required:] if eligible and predicted in ('empty','unknown') else []
+            count=len(window)
+        elif policy=='empty_twice':
+            count=count+1 if eligible and predicted=='empty' else 0
+        else:
+            raise ValueError('Unknown CNN confirmation policy in saved config')
+    confirmed=count>=required and (policy=='empty_twice' or 'empty' in window)
+    previous_alarm=any(s.get('alarm') for s in samples[:-1])
+    return count,bool(confirmed and not previous_alarm),window
+
+
+def visual_high_plan_valid(request, decision, config):
+    """Emergency stops start a fresh high Full, bypassing ordinary deadlines."""
+    timing=request.get('m3_timing',{})
+    formula=timing.get('three_frequency_formula',{})
+    selected=formula.get('selected',{})
+    proof=request.get('visual_monitor_response')
+    return bool(config.get('m3_short_idle_policy')=='recovery_budget_v3'
+        and config.get('visual_monitor',{}).get('response')=='stop_and_replan'
+        and request.get('rtc_guidance',{}).get('visual_stop_replan')
+        and formula.get('policy')=='visual_alarm_full_high'
+        and formula.get('candidates')==[selected]
+        and selected.get('profile')=='baseline' and selected.get('mode')=='Full'
+        and selected.get('service_seconds',0)>0
+        and selected.get('service_seconds')==timing.get('service_seconds')
+        and request.get('m4_compute_profile')==request.get('m3_full_frequency')=='baseline'
+        and request.get('m3_three_frequency_policy')=='visual_alarm_full_high'
+        and request.get('m3_fast_choice',{}).get('mode')=='Full'
+        and proof and proof==timing.get('visual_refresh')==decision.get('visual_refresh')
+        and proof.get('sample_step')==request['observation_step']
+        and timing.get('latest_start')==timing.get('decision_monotonic')==selected.get('latest_start')
+        and timing.get('start_constraint')=='visual_alarm_full_high'
+        and timing.get('rtc_delay_steps')==0 and timing.get('wait_seconds')==0
+        and decision.get('start_now') is True and decision.get('inflight') is False
+        and decision.get('deadline')==timing.get('deadline')
+        and decision.get('decision_monotonic')==timing.get('decision_monotonic'))
+
+
 def audit(run):
     import numpy as np
     cfg=json.loads((run/'run.json').read_text())['config_snapshot']
@@ -334,11 +382,16 @@ def audit(run):
             check('cnn_confidence_rejection',valid and sample.get('predicted_state')==prediction,
                 sample.get('sample_id'))
             carrying=sample.get('carrying_window',False)
-            bad=(prior.get('confirmation_count',0) if prior else 0)+1 if carrying and prediction=='empty' else 0
-            previous_alarm=any(s.get('alarm') for s in earlier)
+            settings=cfg['visual_monitor']
+            bad,alarm,window=cnn_confirmation_from_record(
+                earlier+[dict(sample,predicted_state=prediction)],settings)
             check('cnn_temporal_alarm',sample.get('confirmation_count')==bad
-                and sample['alarm']==bool(not previous_alarm and bad>=cfg['visual_monitor']['confirmation']),
+                and sample['alarm']==alarm,
                 sample.get('sample_id'))
+            if settings.get('confirmation_policy','empty_twice')=='empty_or_unknown':
+                check('cnn_confirmation_policy',sample.get('confirmation_policy')=='empty_or_unknown'
+                    and sample.get('confirmation_states')==window
+                    and sample.get('confirmation_empty_count')==window.count('empty'),sample.get('sample_id'))
             close_step=sample.get('close_step',0)
             active=[r for r in controls if close_step<=r['step']+1<=sample['step']]
             check('cnn_carry_window_from_arm_not_objects',bool(active)
@@ -515,7 +568,7 @@ def audit(run):
                             ordinary=ordinary and not protected
                             check('ordinary_gripper_phase_protection',f.get('protected_gripper_phases')==protected,pid)
                         check('ordinary_feedback_policy',f['policy']==cfg['m3_ordinary_fast_policy']
-                              and cfg.get('m3_feedback_policy')=='overlap_pacing_v2'
+                              and cfg.get('m3_feedback_policy') in ('overlap_pacing_v2','overlap_pacing_v3')
                               and f.get('gripper_margin_steps')==ec.match_steps,pid)
                     # Alternation deliberately ignores ordinary-stage admission.
                     # Reconstruct its order below, independently of that unused
@@ -781,7 +834,14 @@ def audit(run):
                     check('old_target_alignment',g.get('guidance_enabled') is True
                         and solver['executed']==s==g['executed_steps']
                         and eq(solver['previous_raw'],old['actions_raw'][s:]),pid)
-            if m3:
+            if m3 and request.get('m3_timing',{}).get('three_frequency_formula',{}).get('policy')=='visual_alarm_full_high':
+                # The stop, fresh observation, discarded reference and actual
+                # frozen action interval are independently checked above.
+                check('visual_high_emergency_plan',visual_high_plan_valid(
+                    request,decisions.get(origin,{}),cfg),pid)
+                check('m3_request_minimum_interval',origin>=max(
+                    old['observation_step']+1,previous['commit_step']),pid)
+            elif m3:
                 d=decisions.get(origin,{})
                 t=request.get('m3_timing',{})
                 if cfg.get('m3_three_frequency'):
@@ -978,7 +1038,7 @@ def audit(run):
                             allowed={(e['kind'],e['target_step']) for e in expected['events'] if e['suppress']}
                             check('feedback_window_fixed_and_replayed',
                                 cfg['m3_feedback_policy']==report.get('policy')
-                                and report['policy'] in ('overlap_pacing_v1','overlap_pacing_v2')
+                                and report['policy'] in ('overlap_pacing_v1','overlap_pacing_v2','overlap_pacing_v3')
                                 and report==expected and report==source_decisions[0].get('feedback_review'),pid)
                             check('feedback_suppression_scope',all((e['kind'],e['target_step']) in allowed
                                 for e in suppressed) and not any(e['target_step']==d.get('critical_step')

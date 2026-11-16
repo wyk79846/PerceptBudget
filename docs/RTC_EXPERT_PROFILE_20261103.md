@@ -58,3 +58,20 @@ GPU1173MHz、EMC3199MHz、CPU1497.6MHz，真实保存的双图＋state＋旧动�
 原生完整图与解码图动作差0；前缀K/V在原生和当前阶段逐值相同。当前纯前向图对同算术顺序的普通执行差0，RTC图对同后端参考动作/VJP范数差0，参数冻结且输出有限。原生对当前纯前向raw最大差0.007228、相对L2差0.4807%，反映两个数值后端未逐位一致，本次不作动作质量判断。
 
 [完整结果](</home/wyk/workspace/任务产出/perceptbudget/M4/20261103T105704.255137Z-rtc-expert-three-way-a17594a2/summary.json>) · [原生计时](</home/wyk/workspace/任务产出/perceptbudget/M4/20261103T105704.255137Z-rtc-expert-three-way-a17594a2/native_timings.json>) · [复现脚本](</home/wyk/workspace/任务产出/perceptbudget/M4/20261103T105704.255137Z-rtc-expert-three-way-a17594a2/probe.py>) · [本地论文](</home/wyk/workspace/任务指导与相关参考/2506.07339v2.pdf>)。
+
+## 2026-11-10：仅替换FFN矩阵乘法
+
+独立实验将18层FFN中的54个BF16线性层前向改为FlashRT `bf16_nn`，输入梯度仍用原权重做Torch矩阵乘法；不改变注意力、激活、归一化、FP32投影、时间条件缓存和RTC公式。转置权重在准备时一次生成，额外432MiB，计时内不做转置。未修改FlashRT、v4或任何生产默认。
+
+同一次模型加载，固定已记录Full双图/state、KV、噪声、旧动作，H50/N5、有效前缀664、d5/s7；两张单步图依次执行，ABBA交错，各6个稳态样本。各样本GPU均1173MHz，没有写频率。专家用CUDA事件，完整已准备输入请求用墙钟，包含上下文与动作返回CPU，不含真实取图/环境执行/调频。
+
+|路径|专家中位ms|完整已准备输入请求中位ms|
+|---|---:|---:|
+|当前原版|157.94|467.55|
+|FlashRT FFN矩阵乘法|159.23|469.03|
+
+本次专家慢0.82%、完整请求慢0.32%，没有观测到加速。最终raw/解码动作最大差0，五步每一步速度场、完整输入VJP及更新后动作最大差均0，输出有限。不是通过降低精度换速度，也没有得到更高精度的证据。该结论只覆盖本次FFN局部替换，不能外推整套原生专家或其他融合/反向优化。
+
+实验不推广到v4，不为此重跑闭环。代码：`perceptbudget/rtc_native_linear.py`、`scripts/probe_rtc_native_linear.py`；均为独立实验入口，生产路径不引用。
+
+[结果和原始计时](/home/wyk/workspace/任务产出/perceptbudget/M4/20261110T094518Z-rtc-native-linear-probe/results.md) · [逐步差异与全部样本](/home/wyk/workspace/任务产出/perceptbudget/M4/20261110T094518Z-rtc-native-linear-probe/summary.json)。

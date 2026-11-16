@@ -4,6 +4,51 @@ import pytest
 from scripts.audit_rtc_system import audit,decode_raw
 
 
+@pytest.mark.parametrize('states',[(a,b) for a in ('empty','unknown','held')
+                                           for b in ('empty','unknown','held')])
+def test_cnn_record_audit_supports_empty_unknown_pairs(states):
+    from scripts.audit_rtc_system import cnn_confirmation_from_record
+    samples=[dict(predicted_state=s,eligible=True,carrying_window=True,alarm=False) for s in states]
+    count,alarm,window=cnn_confirmation_from_record(samples,
+        dict(confirmation=2,confirmation_policy='empty_or_unknown'))
+    assert alarm is ('held' not in states and 'empty' in states)
+    assert count==len(window)
+
+
+def test_cnn_record_audit_keeps_legacy_and_resets_ineligible_samples():
+    from scripts.audit_rtc_system import cnn_confirmation_from_record
+    samples=[dict(predicted_state=s,eligible=True,carrying_window=True,alarm=False)
+             for s in ('empty','unknown')]
+    assert cnn_confirmation_from_record(samples,dict(confirmation=2))[:2]==(0,False)
+    samples[-1]['eligible']=False
+    assert cnn_confirmation_from_record(samples,
+        dict(confirmation=2,confirmation_policy='empty_or_unknown'))==(0,False,[])
+
+
+def test_emergency_high_full_has_its_own_record_rule():
+    from copy import deepcopy
+    from scripts.audit_rtc_system import visual_high_plan_valid
+    proof=dict(sample_id=2,sample_step=65)
+    selected=dict(profile='baseline',mode='Full',service_seconds=.6,latest_start=10.)
+    timing=dict(three_frequency_formula=dict(policy='visual_alarm_full_high',
+        selected=selected,candidates=[selected]),visual_refresh=proof,service_seconds=.6,
+        latest_start=10.,decision_monotonic=10.,start_constraint='visual_alarm_full_high',
+        rtc_delay_steps=0,wait_seconds=0.,deadline=12.)
+    request=dict(observation_step=65,m3_timing=timing,visual_monitor_response=proof,
+        rtc_guidance=dict(visual_stop_replan=True),m4_compute_profile='baseline',
+        m3_full_frequency='baseline',m3_three_frequency_policy='visual_alarm_full_high',
+        m3_fast_choice=dict(mode='Full'))
+    decision=dict(visual_refresh=proof,start_now=True,inflight=False,deadline=12.,decision_monotonic=10.)
+    cfg=dict(m3_short_idle_policy='recovery_budget_v3',visual_monitor=dict(response='stop_and_replan'))
+    assert visual_high_plan_valid(request,decision,cfg)
+    for key,value in [('m4_compute_profile','gpu_emc'),('rtc_guidance',{}),
+                      ('m3_fast_choice',dict(mode='Fast'))]:
+        altered=deepcopy(request);altered[key]=value
+        assert not visual_high_plan_valid(altered,decision,cfg)
+    assert not visual_high_plan_valid(request,dict(decision,inflight=True),cfg)
+    assert not visual_high_plan_valid(request,decision,dict(cfg,m3_short_idle_policy='legacy'))
+
+
 def test_phase_provenance_uses_decision_before_clock_acknowledgement():
     from scripts.audit_rtc_system import phase_active_at_decision
     phase=dict(completed_step=86,stop_step=104)

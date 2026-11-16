@@ -1,8 +1,9 @@
 {
-  "release": "m4-final-20261112-r3",
-  "status": "corrected_pending_closed_loop",
-  "previous_release": "m4-final-20261112-r2",
-  "correction": "Retain r2 recovery budgets and emergency high Full. CNN alarms accept empty+empty or empty+unknown in either order; held, ineligible and open-gripper states reset confirmation. Ongoing M5 remains frozen at r1.",
+  "release": "m4-final-20261112-r4",
+  "status": "accepted",
+  "previous_release": "m4-final-20261112-r3",
+  "correction": "Retain r3 CNN and complete clock recovery budgets. Deduplicate a gripper transition when the preceding overlapping prediction contains the same transition within the existing five-step match tolerance; new, opposite or shifted transitions remain eligible. Existing M5 and r3 evaluations retain their frozen profiles.",
+  "feedback_policy": "overlap_pacing_v3",
   "detector_execution": "synchronous_cpu",
   "seed_default": 685001,
   "init_default": 1,
@@ -21,6 +22,7 @@
     "{release}/ordinary_fast_costs.json",
     "--fast-critical",
     "--energy-refresh",
+    "--consistent-gripper",
     "--low-full",
     "--three-frequency",
     "--idle-min-ms",
@@ -250,9 +252,12 @@
   "calibration_seed": 79,
   "baseline_tag": "v4-final-20261111",
   "background_experiment_branch": "experiment/grip-background-20261112",
-  "evidence": [],
+  "evidence": [
+    "/home/wyk/workspace/任务产出/perceptbudget/M5/20261112T140329Z-official50-seed8-m4-final-20261112-r4"
+  ],
   "historical_evidence_before_correction": [
     "/home/wyk/workspace/任务产出/perceptbudget/M4/视觉异常监测/20261112T014705Z-夹爪持物识别_历史低成功率对照_seed547420_40任务",
     "/home/wyk/workspace/任务产出/perceptbudget/M4/视觉异常监测/20261112T025015Z-夹爪持物识别_历史低成功率扩测_两seed80任务"
-  ]
+  ],
+  "active_selection_note": "User selected the original r4 after withdrawing multi-init-seed8-v1. Keep overlap_pacing_v3, original signals and original CNN."
 }

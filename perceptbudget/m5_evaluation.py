@@ -5,6 +5,8 @@ import os
 from pathlib import Path
 import shutil
 
+MIXED_FRONTEND_RESTART = 75
+
 
 def trial_plan(tasks, initial_states):
     if (not initial_states or len(set(initial_states)) != len(initial_states)
@@ -29,31 +31,59 @@ def compress_trace(path):
     path.unlink()
 
 
+def remove_frame_spools(run):
+    """Retain saved frame archives; discard only their redundant mmap scratch."""
+    removed=0
+    for spool in (Path(run)/'rtc').glob('q*_frames_spool.npy'):
+        archive=spool.with_name(spool.name.replace('_frames_spool.npy','_frames.npz'))
+        if archive.is_file() and archive.stat().st_size:
+            removed+=spool.stat().st_size
+            spool.unlink()
+    return removed
+
+
 def finish_trial(run, row, config, requests):
     """Complete the existing audits before compressing this new trial's logs."""
     from perceptbudget.experiment import _write_json_atomically
-    from perceptbudget.m4_acceptance import clock_audit, comparison_energy
+    from perceptbudget.m4_acceptance import clock_audit
     from perceptbudget.service_ledger import write_run_ledger
     run = Path(run)
     clock = clock_audit(run)
+    clock['frequency_passed'] = (bool(clock['compute_windows'])
+        and all(check['matches'] for check in clock['compute_windows'])
+        and clock['restored'])
     _write_json_atomically(run / 'm4_clock_audit.json', clock)
-    if not clock['passed']:
+    if not clock['frequency_passed']:
         raise RuntimeError('M5 episode frequency/restoration audit failed')
     write_run_ledger(run)
     episode = json.loads((run / 'summary.json').read_text())['episode']
+    def energy(report):
+        value = report.get('total_energy_mj')
+        return None if value is None else value / 1000
+    tail = episode.get('terminal_low')
+    task_and_drain = tail['task_plus_inference_power'] if tail else episode['including_drain_power']
     row.update(initial_state_index=config['evaluation_init_state_index'],
                evaluation_seed=config['evaluation_seed'],
                m5_clock_audit=clock, m5_service_ledger=str(run / 'service_continue_ledger.json'),
-               **comparison_energy(episode), requests=len(requests),
+               task_plus_inference_energy_j=energy(task_and_drain),
+               measurement_tail_energy_j=energy(tail['power']) if tail else None,
+               common_endpoint_energy_j=energy(episode['including_drain_power']) if tail else None,
+               requests=len(requests),
                refresh_intervals=episode.get('actual_refresh_intervals_steps', []))
-    row['task_plus_inference_energy_j'] = row['total_energy_j']
-    row['total_energy_j'] = episode['power']['total_energy_mj'] / 1000
+    row['total_energy_j'] = energy(episode['power'])
     row['energy_scope'] = 'module_input_task_start_to_terminal'
+    row['energy_status'] = 'complete' if row['total_energy_j'] is not None else 'incomplete'
+    row['power_coverage_fraction'] = episode['power']['coverage_fraction']
+    if not clock['passed']:
+        print('M5_POWER_INCOMPLETE='+json.dumps(dict(run=str(run),
+            coverage_fraction=row['power_coverage_fraction'],
+            outcome_preserved=True,energy_estimated=False)),flush=True)
     _write_json_atomically(run / 'm5_trial.json', row)
     for path in (run / 'rtc').glob('*.jsonl'):
         compress_trace(path)
     for path in (run / 'rtc').glob('q*_requests.json'):
         compress_trace(path)
+    remove_frame_spools(run)
 
 
 def prepare_environment_cache(source, destination, tasks=None):
@@ -105,6 +135,8 @@ def worker(session, method, directory, resume_record=None, task_index=None):
                    m5_resume_record=str(resume_record) if resume_record else None,
                    m5_method=method, m5_session=str(session))
         cfg['screen'].update(seed=plan['seed'], init_state_index=0)
+        if method != 'm4_final' and plan.get('rtc_infeasible_policy') == 'end_episode':
+            cfg['rtc_infeasible_policy'] = 'end_episode'
         return cfg
 
     def manifest(*args, **kwargs):
@@ -131,6 +163,7 @@ def worker(session, method, directory, resume_record=None, task_index=None):
         compact = [{k:r.get(k) for k in ('suite','task_id','initial_state_index','view',
                    'outcome','steps','wall_seconds','run','total_energy_j','energy_scope',
                    'task_plus_inference_energy_j',
+                   'energy_status','power_coverage_fraction',
                    'underflow_steps','requests','refresh_intervals')} for r in rows]
         progress = dict(status=value['status'], method=method, seed=plan['seed'],
                         completed=count, total=plan['episodes_per_method'],
@@ -153,7 +186,8 @@ def worker(session, method, directory, resume_record=None, task_index=None):
         if saved_signals.exists():
             argv[argv.index('--action-signals')+1]=str(saved_signals)
     else:
-        argv = ['--acceptance-group','q30','--fixed-q','10','--all-tasks',
+        fixed_q={'q10':10,'q15':15,'q20':20,'q25':25,'q30':30,'q40':40}[method]
+        argv = ['--acceptance-group','q30','--fixed-q',str(fixed_q),'--all-tasks',
                 '--reuse-prefix-graphs','--request-only-images']
     if task_index is not None:
         argv += ['--task-indices',str(task_index)]
@@ -215,6 +249,15 @@ def paired_worker(session):
             rows=json.loads(progress.read_text()).get('rows',[]) if progress.exists() else []
             if block_complete(rows,suite,task,plan['initial_state_indices']):
                 continue
+            if (method=='m4_final' and 'full' in models and not frontends
+                    and getattr(models['full']._pipe,'_pb_context_only',False)):
+                # A RAM restart may begin on q10, which releases native
+                # decoder weights before a Fast frontend exists. Its block
+                # is complete; restart here to prepare both shared frontends.
+                print('M5_RESIDENT_RESTART='+json.dumps(dict(
+                    reason='q10_only_model_needs_full_fast_frontends',
+                    next_suite=suite,next_task_id=task,preserve_completed=True)),flush=True)
+                return MIXED_FRONTEND_RESTART
             state=dict(active_method=method,suite=suite,task_id=task,
                        block_index=index,total_blocks=len(block_schedule(plan)),
                        full_model_loads=int('full' in models))
@@ -229,7 +272,7 @@ def paired_worker(session):
                                       directory,[(suite,task)])
             (directory/'run.json').write_text(json.dumps(dict(status='running',phase='M5',
                 seed=plan['seed'],method=method,suite=suite,task_id=task))+'\n')
-            task_index=plan['suites'].index(suite)*10+task
+            task_index=('libero_spatial','libero_object','libero_goal','libero_10').index(suite)*10+task
             code=worker(session,method,directory,previous,task_index)
             if code:
                 return code

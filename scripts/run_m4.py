@@ -13,7 +13,7 @@ def main():
     parser.add_argument('--suites',nargs='+',choices=('libero_spatial','libero_object','libero_goal','libero_10'),default=['libero_spatial'])
     parser.add_argument('--task-id',type=int,choices=range(10),default=0)
     parser.add_argument('--acceptance-group',choices=('q30','joint','m3','m3_fast'),help='Fixed four-suite/three-task acceptance group')
-    parser.add_argument('--fixed-q',type=int,choices=(10,20,30),default=30,help='Execution interval for the fixed high-frequency baseline; use with --acceptance-group q30')
+    parser.add_argument('--fixed-q',type=int,choices=(10,15,20,25,30,40),default=30,help='Execution interval for the fixed high-frequency baseline; use with --acceptance-group q30')
     parser.add_argument('--all-tasks',action='store_true',help='With M3 or q30: all10 tasks in each of the four LIBERO suites; preserve the default12-task manifest')
     parser.add_argument('--reuse-prefix-graphs',action='store_true',help='Reuse exact-length CUDA graphs across tasks; evaluation reuses stored timing costs')
     parser.add_argument('--first-tasks',type=int,choices=(3,12),default=12,help='Use the first3 fixed tasks for an M3 screen')
@@ -83,6 +83,8 @@ def main():
     parser.add_argument('--phase-refresh',action='store_true',help='M3: suppress repeated event refresh within an already refreshed motion phase')
     parser.add_argument('--simplified-refresh',action='store_true',help='Combine active phase memory, turn-direction identity and smooth-bend filtering; allow the H50 window instead of a20/30-step cap')
     parser.add_argument('--energy-refresh',action='store_true',help='Simplified Full plus prediction-consistency filtering and a20-step ordinary feedback window; no30-step cap')
+    parser.add_argument('--consistent-gripper',action='store_true',
+        help='Skip gripper refreshes already present at matching times in the preceding prediction')
     parser.add_argument('--action-signals',type=Path,
         help='Opt-in pooled action-signal settings JSON; enrich M1 cues with a20/22-step request budget')
     parser.add_argument('--safe-failure-probe',type=Path,help='Opt-in trained SAFE checkpoint; default v4 is unchanged')
@@ -130,6 +132,8 @@ def main():
         parser.error('--safe-failure-probe requires M3 three-frequency energy refresh')
     if args.action_signals and (args.acceptance_group!='m3' or not args.energy_refresh):
         parser.error('--action-signals requires --acceptance-group m3 --energy-refresh')
+    if args.consistent_gripper and (args.acceptance_group!='m3' or not args.energy_refresh):
+        parser.error('--consistent-gripper requires --acceptance-group m3 --energy-refresh')
     if args.fast_every_event and not args.fast_critical:
         parser.error('--fast-every-event requires --fast-critical')
     if args.critical_high and (args.acceptance_group!='m3' or not args.three_frequency or not args.energy_refresh or args.full_energy):
@@ -304,7 +308,8 @@ def main():
             m3_phase_coverage_memory='all_active_v1',m3_event_identity='turn_direction_v1',
             m3_ordinary_turn_policy='context_v1',m3_max_refresh_interval=50)
     if args.energy_refresh:
-        cfg.update(m3_feedback_policy='overlap_pacing_v2',m3_feedback_minimum_steps=20)
+        cfg.update(m3_feedback_policy='overlap_pacing_v3' if args.consistent_gripper else 'overlap_pacing_v2',
+            m3_feedback_minimum_steps=20)
     if args.action_signals:
         from perceptbudget.action_signal_experiment import load_settings as load_action_signals
         cfg['m3_action_signal_settings']=load_action_signals(args.action_signals)
@@ -522,6 +527,7 @@ def main():
             if args.phase_refresh:command.append('--phase-refresh')
             if args.simplified_refresh:command.append('--simplified-refresh')
             if args.energy_refresh:command.append('--energy-refresh')
+            if args.consistent_gripper:command.append('--consistent-gripper')
             if args.action_signals:command.extend(['--action-signals',str(args.action_signals.resolve())])
             if args.safe_failure_probe:command.extend(['--safe-failure-probe',str(args.safe_failure_probe.resolve()),'--safe-probe-mode',args.safe_probe_mode])
             if args.visual_monitor:command.extend(['--visual-monitor',args.visual_monitor,'--visual-response',args.visual_response,'--visual-detector',args.visual_detector])

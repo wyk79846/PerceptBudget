@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from perceptbudget.m5_evaluation import block_complete, block_schedule, compress_trace, trial_key, trial_plan
+from perceptbudget.m5_evaluation import block_complete, block_schedule, compress_trace, remove_frame_spools, trial_key, trial_plan
 
 
 def test_each_task_is_m4_then_q10_before_next_task():
@@ -15,10 +15,74 @@ def test_each_task_is_m4_then_q10_before_next_task():
         ('libero_spatial',1,'m4_final'),('libero_spatial',1,'q10')]
 
 
+@pytest.mark.parametrize('method,q',[('q10',10),('q15',15),('q20',20),('q25',25),('q30',30),('q40',40)])
+def test_fixed_baseline_worker_forwards_actual_q_without_fast_or_cnn(tmp_path,monkeypatch,method,q):
+    import sys
+    from scripts import run_m4
+    from perceptbudget.m5_evaluation import worker
+    release=tmp_path/'release';release.mkdir()
+    (release/'base_config.json').write_text(json.dumps(dict(output_root=str(tmp_path),screen={})))
+    (tmp_path/'plan.json').write_text(json.dumps(dict(seed=8,initial_state_indices=list(range(50)),
+        rtc_infeasible_policy='end_episode',
+        release_profile=dict(release_directory=str(release)))))
+    captured=[]
+    def inspect():
+        captured.extend(sys.argv)
+        config=run_m4.load_config()
+        assert config['evaluation_seed']==8 and config['output_root']==str(tmp_path/method)
+        assert config['rtc_infeasible_policy']=='end_episode'
+        return 0
+    monkeypatch.setattr(run_m4,'main',inspect)
+    assert worker(tmp_path,method,tmp_path/'worker',task_index=34)==0
+    assert captured[captured.index('--fixed-q')+1]==str(q)
+    assert captured[captured.index('--task-indices')+1]=='34'
+    assert '--ordinary-fast' not in captured and '--visual-monitor' not in captured
+
+
 def test_completed_failure_is_retained_but_missing_state_is_not_skipped():
     rows=[dict(suite='libero_spatial',task_id=0,initial_state_index=0,outcome='timeout')]
     assert block_complete(rows,'libero_spatial',0,[0])
     assert not block_complete(rows,'libero_spatial',0,[0,1])
+    rows.append(dict(suite='libero_spatial',task_id=0,initial_state_index=1,outcome='rtc_infeasible'))
+    assert block_complete(rows,'libero_spatial',0,[0,1])
+
+
+@pytest.mark.parametrize('suite,offset',[('libero_spatial',0),('libero_goal',20)])
+@pytest.mark.parametrize('baseline',['q10','q20'])
+def test_baseline_only_resume_restarts_before_m4_and_retains_completed_trials(tmp_path,monkeypatch,suite,offset,baseline):
+    from types import SimpleNamespace
+    from scripts import eval_q as base
+    from perceptbudget import m5_evaluation as evaluation,shared_visual_context
+    plan=dict(seed=8,suites=[suite],task_ids=[0,1],methods=['m4_final',baseline],
+        initial_state_indices=[0],release_profile=dict(environment_model_cache_source='unused'))
+    (tmp_path/'plan.json').write_text(json.dumps(plan))
+    method=tmp_path/'m4_final';method.mkdir()
+    (method/'progress.json').write_text(json.dumps(dict(rows=[dict(
+        suite=suite,task_id=0,initial_state_index=0,outcome='timeout')])))
+    loads=[];calls=[]
+    def load(*unused):
+        model=SimpleNamespace(_pipe=SimpleNamespace(_pb_context_only=False))
+        loads.append(model)
+        return model
+    monkeypatch.setattr(base,'_load_and_check_model',load)
+    monkeypatch.setattr(shared_visual_context,'wrist_frontend',lambda *a,**kw:object())
+    monkeypatch.setattr(evaluation,'prepare_environment_cache',lambda *a,**kw:None)
+    def worker(session,method,directory,previous,task_index):
+        model=base._load_and_check_model({},None)
+        calls.append((method,task_index))
+        if method=='m4_final':shared_visual_context.wrist_frontend(model._pipe,None)
+        model._pipe._pb_context_only=True
+        path=session/method/'progress.json'
+        rows=json.loads(path.read_text())['rows'] if path.exists() else []
+        rows.append(dict(suite=suite,task_id=task_index-offset,initial_state_index=0,outcome='success'))
+        path.write_text(json.dumps(dict(rows=rows)))
+        return 0
+    monkeypatch.setattr(evaluation,'worker',worker)
+    assert evaluation.paired_worker(tmp_path)==evaluation.MIXED_FRONTEND_RESTART
+    assert calls==[(baseline,offset)] and len(loads)==1
+    assert json.loads((method/'progress.json').read_text())['rows'][0]['outcome']=='timeout'
+    assert evaluation.paired_worker(tmp_path)==0
+    assert calls==[(baseline,offset),('m4_final',offset+1),(baseline,offset+1)] and len(loads)==2
 
 
 def test_official_task_and_initial_state_coverage():
@@ -52,3 +116,97 @@ def test_trace_is_preserved_losslessly(tmp_path):
     assert not path.exists()
     with gzip.open(tmp_path/'trace.jsonl.gz','rb') as stream:
         assert stream.read()==raw
+
+
+def test_frame_scratch_is_removed_only_after_a_nonempty_archive_exists(tmp_path):
+    rtc=tmp_path/'rtc';rtc.mkdir()
+    spool=rtc/'q5_frames_spool.npy';spool.write_bytes(b'scratch')
+    assert remove_frame_spools(tmp_path)==0 and spool.exists()
+    archive=rtc/'q5_frames.npz';archive.write_bytes(b'')
+    assert remove_frame_spools(tmp_path)==0 and spool.exists()
+    archive.write_bytes(b'saved frames')
+    assert remove_frame_spools(tmp_path)==7 and not spool.exists()
+    assert archive.read_bytes()==b'saved frames'
+
+
+@pytest.mark.parametrize('frequency_ok',[True,False])
+def test_power_gap_preserves_outcome_but_does_not_hide_bad_frequency(tmp_path,frequency_ok):
+    from perceptbudget.m5_evaluation import finish_trial
+    rtc=tmp_path/'rtc';rtc.mkdir()
+    (tmp_path/'run.json').write_text(json.dumps(dict(config_snapshot=dict(candidate_q=[10]))))
+    readings=[dict(timestamp_monotonic=t,power_mw=10000,error=None)
+              for t in (0,.1,.5,.6,1)]
+    power=dict(raw_readings=readings,coverage_fraction=.2,
+               missing_count=0,total_energy_mj=None)
+    episode=dict(power=power,including_drain_power=power,
+        including_drain_start_monotonic=0,including_drain_stop_monotonic=1,commits=[])
+    (tmp_path/'summary.json').write_text(json.dumps(dict(episode=episode)))
+    request=dict(prediction_id='one',observation_monotonic=0,ready_monotonic=1)
+    (rtc/'q10_requests.json').write_text(json.dumps([request]))
+    sample=dict(status='SAMPLE',monotonic=.5,
+        actual={'class/devfreq/17000000.gpu/cur_freq':1173000000 if frequency_ok else 816000000})
+    (rtc/'runtime_clocks.jsonl').write_text(json.dumps(sample)+'\nRESTORED\n')
+    row=dict(outcome='success',steps=246)
+    config=dict(evaluation_init_state_index=21,evaluation_seed=8)
+    if not frequency_ok:
+        with pytest.raises(RuntimeError,match='frequency/restoration'):
+            finish_trial(tmp_path,row,config,[request])
+        assert not (tmp_path/'m5_trial.json').exists()
+        return
+    finish_trial(tmp_path,row,config,[request])
+    saved=json.loads((tmp_path/'m5_trial.json').read_text())
+    assert saved['outcome']=='success' and saved['initial_state_index']==21
+    assert saved['energy_status']=='incomplete' and saved['total_energy_j'] is None
+    assert saved['m5_clock_audit']['frequency_passed']
+    assert not saved['m5_clock_audit']['passed']
+    assert (tmp_path/'service_continue_ledger.json').exists()
+
+
+def test_progress_does_not_count_missing_energy_as_zero(tmp_path,monkeypatch):
+    from scripts import run_m5
+    (tmp_path/'plan.json').write_text(json.dumps(dict(seed=8,methods=['q10'],
+        suites=['libero_10'],episodes_per_method=50,total=50)))
+    method=tmp_path/'q10';method.mkdir()
+    rows=[dict(suite='libero_10',outcome='success',total_energy_j=10),
+          dict(suite='libero_10',outcome='timeout',total_energy_j=30),
+          dict(suite='libero_10',outcome='success',total_energy_j=None)]
+    (method/'progress.json').write_text(json.dumps(dict(status='running',
+        completed=3,successes=2,rows=rows)))
+    monkeypatch.setattr(run_m5,'LIVE_TEXT',tmp_path/'live.txt')
+    run_m5.Campaign(tmp_path).progress()
+    group=json.loads((tmp_path/'progress.json').read_text())['methods']['q10']
+    assert group['success_rate']==2/3 and group['missing_energy_episodes']==1
+    assert group['energy_complete_episodes']==2 and group['energy_complete_successes']==1
+    assert group['energy_per_success_j']==40
+    assert '1回合能耗缺测' in (tmp_path/'live.txt').read_text()
+    progress_path=tmp_path/'progress.json'
+    progress=json.loads(progress_path.read_text())
+    progress['methods']['q10']['energy_per_success_j']=None
+    progress_path.write_text(json.dumps(progress))
+    text=(tmp_path/'progress.md').read_text().replace('|40.00|40.00|','|40.00|--|')
+    (tmp_path/'progress.md').write_text(text)
+    assert run_m5.refresh_energy_display(tmp_path)=='running'
+    updated=json.loads(progress_path.read_text())
+    assert updated['methods']['q10']['energy_per_success_j']==40
+    assert updated['completed']==3 and updated['methods']['q10']['successes']==2
+    live=(tmp_path/'live.txt').read_text()
+    assert '|40.00|40.00|' in live and '其中1个成功' in live
+    run_m5.refresh_energy_display(tmp_path)
+    assert (tmp_path/'live.txt').read_text()==live
+    assert json.loads((method/'progress.json').read_text())['rows']==rows
+
+
+@pytest.mark.parametrize('methods',[['m4_final'],['m4_final','q10'],['q20']])
+def test_campaign_progress_handles_single_method_screens_and_paired_runs(tmp_path,monkeypatch,methods):
+    from scripts import run_m5
+    plan=dict(title='Spatial task5 screen',seed=8,methods=methods,suites=['libero_spatial'],
+        episodes_per_method=50,total=50*len(methods))
+    (tmp_path/'plan.json').write_text(json.dumps(plan))
+    live=tmp_path/'live.txt';monkeypatch.setattr(run_m5,'LIVE_TEXT',live)
+    run_m5.Campaign(tmp_path).progress()
+    progress=json.loads((tmp_path/'progress.json').read_text())
+    assert progress['completed']==0 and set(progress['methods'])==set(methods)
+    text=live.read_text()
+    assert text.startswith('# Spatial task5 screen')
+    assert all('|'+method+'|0/50|' in text for method in methods)
+    assert '|libero_spatial|0／0'+('|0／0' if len(methods)==2 else '')+'|' in text

@@ -44,7 +44,7 @@ def comparison_variants(config):
         return labels+('variance_only',) if 'variance_only' in (config.get('m3_trigger_variants') or ()) else labels
     if config.get('m3_static_q') is not None:
         q=config['m3_static_q']
-        if q not in (5,10,20,30,40):
+        if q not in (5,10,15,20,25,30,40):
             raise ValueError('Use an established fixed-q baseline')
         return (f'fixed_q{q}', 'variance_only__device_dvfs')
     if config.get('m3_trigger_comparison'):
@@ -110,7 +110,7 @@ def configure_trigger_signals(config, strategy):
 
 def configure_fixed_baseline(config, q):
     """Use the original async q counter; do not leave the deadline scheduler active."""
-    if q not in (5,10,20,30,40):
+    if q not in (5,10,15,20,25,30,40):
         raise ValueError('Use an established fixed-q baseline')
     config.update(candidate_q=[q],m3_scheduler_mode='record_only',
         m3_record_only=True,m3_dvac_enabled=False,m3_action_events_enabled=False,
@@ -298,7 +298,7 @@ class DeadlineRuntime:
         if self.full_approach_delta is not None and (self.ordinary_turn_policy!='context_v1'
                 or not math.isfinite(self.full_approach_delta) or not 0<self.full_approach_delta<1):
             raise ValueError('Full approach requires simplified turns and an increase between0 and1')
-        if self.feedback_policy not in (None,'overlap_pacing_v1','overlap_pacing_v2'):
+        if self.feedback_policy not in (None,'overlap_pacing_v1','overlap_pacing_v2','overlap_pacing_v3'):
             raise ValueError('Unknown feedback refresh policy')
         if self.feedback_policy and (self.ordinary_turn_policy!='context_v1'
                 or type(self.feedback_minimum) is not int or not 1<=self.feedback_minimum<self.horizon):
@@ -317,7 +317,7 @@ class DeadlineRuntime:
         if self.action_signal_settings is not None:
             from perceptbudget.action_signal_experiment import validate
             validate(self.action_signal_settings)
-            if self.feedback_policy!='overlap_pacing_v2':
+            if self.feedback_policy not in ('overlap_pacing_v2','overlap_pacing_v3'):
                 raise ValueError('Budgeted action signals require the existing energy-refresh path')
         self.ignore_turn = bool(config.get('m3_ignore_turn',False))
         self.merge_gap=config.get('m3_merge_slowdown_steps')
@@ -410,7 +410,7 @@ class DeadlineRuntime:
             if self.event_coverage_mode=='event_only':
                 # Frozen pre-optimization policy, retained only for paired tests.
                 if (timing['reason']=='action_event' and (not timing['arrival_lateness_seconds']
-                        or self.feedback_policy=='overlap_pacing_v2')
+                        or self.feedback_policy in ('overlap_pacing_v2','overlap_pacing_v3'))
                         and commit['commit_step'] <= timing['critical_step']):
                     self.covered_events.extend(dict(kind=kind,target_step=timing['critical_step'])
                         for kind in timing['candidate_event_kinds'])

@@ -296,7 +296,7 @@ def test_q30_has_no_joint_scheduler_or_fast():
                                   'm2_visual_fast_enabled','m2_split_delay'))
 
 
-@pytest.mark.parametrize('q',(10,20))
+@pytest.mark.parametrize('q',(10,15,20,25,30,40))
 def test_fixed_baseline_interval_is_configured_and_keeps_static_high_policy(q,monkeypatch,capsys):
     cfg=dict(m4_fixed_q=q,m4_enabled=True,m3_scheduler_mode='deadline_dvfs',
              m3_action_events_enabled=True,m3_dvac_enabled=True,m2_visual_fast_enabled=True)

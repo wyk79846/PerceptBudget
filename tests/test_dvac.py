@@ -196,7 +196,7 @@ def test_nonzero_long_task_settings_load_without_changing_default(tmp_path):
     assert load_settings(path)['calibration_tasks']==[['libero_10',1]]
 
 
-@pytest.mark.parametrize('q',[5,10,20,30,40])
+@pytest.mark.parametrize('q',[5,10,15,20,25,30,40])
 def test_fixed_baseline_disables_dynamic_scheduler_and_preserves_rtc(q):
     from perceptbudget.closed_loop import configure_fixed_baseline
     cfg=dict(m3_scheduler_mode='deadline_dvfs',m3_dvac_enabled=True,
