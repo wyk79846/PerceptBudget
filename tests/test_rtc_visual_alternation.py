@@ -17,8 +17,9 @@ def test_dual_geometry_builds_two_bounded_banks_and_dispatches_without_fallback(
             self.entries={n:('expert'+str(n),'graph'+str(n)) for n in lengths}
         def select(self,valid):
             return self.entries.get(valid,(self.fallback,None))
-    def prepare(self,lengths,*,progress=None):
+    def prepare(self,lengths,*,progress=None,prepare_recovery=True):
         assert len(lengths)<=17
+        assert prepare_recovery == (min(lengths)>=512)
         calls.append((list(lengths),self._step_bank_stream))
         self.step_bank=Bank(lengths)
         return dict(passed=True,prepare_seconds=1.,lengths=list(lengths))
@@ -47,7 +48,7 @@ def test_between_task_eviction_releases_both_old_banks_before_recapture_and_keep
         def __init__(self,lengths):self.entries={n:('expert','graph') for n in lengths}
         def release(self):calls.append(('release',sorted(self.entries)));self.entries.clear()
         def select(self,n):return self.entries.get(n,(self.fallback,None))
-    def prepare(self,lengths,*,progress=None):
+    def prepare(self,lengths,*,progress=None,prepare_recovery=True):
         assert self._resident_step_bank is None
         calls.append(('prepare',list(lengths)));self.step_bank=Bank(lengths)
         return dict(passed=True,prepare_seconds=1.)
@@ -190,7 +191,7 @@ def test_task_switch_keeps_separate_bounded_full_fast_banks(monkeypatch):
     from types import SimpleNamespace
     from perceptbudget.rtc_openpi import OriginalOpenPiRTCAdapter
     made=[]
-    def prepare(self,lengths,*,progress=None):
+    def prepare(self,lengths,*,progress=None,prepare_recovery=True):
         assert self._dual_bank_preparing
         bank=self._resident_step_bank
         if bank is None:

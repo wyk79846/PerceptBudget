@@ -18,6 +18,11 @@ PROFILES = {
 
 SCREEN_PROFILES = ('baseline', 'gpu816', 'emc2133', 'cpu1190')
 MATRIX_PROFILES = ('baseline', 'balanced', 'gpu_emc')
+NX_15W_PROFILES = {
+    'baseline': (612000000, 3199000000, 1420800),
+    'gpu_emc': (510000000, 3199000000, 1420800),
+    'deep_idle': (306000000, 2133000000, 1420800),
+}
 
 
 def runtime_trace(control, emit, fd, *, seconds=120, tokens=None):
@@ -143,7 +148,10 @@ class ClockControl:
         self.root = Path(sys_root)
         self.gpu = self.root/'class/devfreq/17000000.gpu'
         self.emc = self.root/'kernel/debug/bpmp/debug/clk/emc'
-        self.cpus = sorted((self.root/'devices/system/cpu/cpufreq').glob('policy*'))
+        self.bwmgr_halt = self.emc.parent.parent/'bwmgr/bwmgr_halt'
+        policies = (self.root/'devices/system/cpu/cpufreq').glob('policy*')
+        self.cpus = sorted(p for p in policies if not (p/'affected_cpus').exists()
+                           or (p/'affected_cpus').read_text().strip())
         if not self.cpus:
             raise RuntimeError('No CPU policies found')
 
@@ -161,6 +169,8 @@ class ClockControl:
     def paths(self):
         paths = [self.gpu/'min_freq', self.gpu/'max_freq',
                  self.emc/'rate', self.emc/'mrq_rate_locked']
+        if self.bwmgr_halt.exists():
+            paths.append(self.bwmgr_halt)
         for cpu in self.cpus:
             paths += [cpu/'scaling_min_freq', cpu/'scaling_max_freq']
         return paths
@@ -183,6 +193,7 @@ class ClockControl:
         return gpu, emc, cpu
 
     def bounds(self, low, high, minimum, maximum):
+        import time
         if minimum > maximum:
             raise ValueError('Reversed clock limits')
         # Avoid transient min > max in either transition direction.
@@ -192,8 +203,24 @@ class ClockControl:
         else:
             self.write(low, minimum)
             self.write(high, maximum)
-        if (self.read(low), self.read(high)) != (minimum, maximum):
-            raise RuntimeError('Clock bounds readback mismatch')
+        deadline = time.monotonic() + .5
+        while True:
+            actual = self.read(low), self.read(high)
+            if actual == (minimum, maximum):
+                return
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f'Clock bounds readback mismatch at {low.parent}: '
+                                   f'requested={(minimum, maximum)}, actual={actual}')
+            time.sleep(.002)
+
+    def prepare_runtime(self):
+        # Follow Jetson's lock, halt bandwidth manager, then set rate sequence.
+        if self.bwmgr_halt.exists():
+            self.write(self.emc/'mrq_rate_locked', 1)
+            if self.read(self.bwmgr_halt) != 1:
+                self.write(self.bwmgr_halt, 1)
+            if self.read(self.bwmgr_halt) != 1:
+                raise RuntimeError('Could not pause the EMC bandwidth manager')
 
     def apply(self, name):
         gpu, emc, cpu = self.validate(name)  # all validation before first write
@@ -233,9 +260,14 @@ class ClockControl:
                 self.bounds(policy/'scaling_min_freq',policy/'scaling_max_freq',cpu,cpu)
 
     def restore(self, saved):
+        bwmgr_key = str(self.bwmgr_halt.relative_to(self.root))
         expected = {str(p.relative_to(self.root)) for p in self.paths()}
+        if bwmgr_key not in saved:
+            expected.discard(bwmgr_key)  # Older leases did not manage this node.
         if set(saved) != expected or any(type(v) is not int for v in saved.values()):
             raise ValueError('Snapshot node set or types mismatch')
+        if bwmgr_key in saved and saved[bwmgr_key] not in (0, 1):
+            raise ValueError('Invalid bandwidth manager state')
         value = lambda p: saved[str(p.relative_to(self.root))]
         errors = []
         operations = [(self.bounds, (self.gpu/'min_freq', self.gpu/'max_freq',
@@ -248,6 +280,8 @@ class ClockControl:
         for p in self.cpus:
             operations.append((self.bounds, (p/'scaling_min_freq', p/'scaling_max_freq',
                                value(p/'scaling_min_freq'), value(p/'scaling_max_freq'))))
+        if bwmgr_key in saved:
+            operations.append((self.write, (self.bwmgr_halt, saved[bwmgr_key])))
         for fn, args in operations:
             try:
                 fn(*args)

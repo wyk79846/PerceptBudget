@@ -9,8 +9,8 @@ pb_policy=/etc/sudoers.d/perceptbudget-clocks
 
 pb_rules() {
 cat <<'RULES'
-# PerceptBudget: fixed bounded clocks only; no arbitrary Python or shell.
-wyk ALL=(root) NOPASSWD: /usr/local/sbin/perceptbudget-clocks inspect, /usr/local/sbin/perceptbudget-clocks restore, /usr/local/sbin/perceptbudget-clocks runtime --seconds 120, /usr/local/sbin/perceptbudget-clocks runtime3 --seconds 120, /usr/bin/true ""
+# PerceptBudget: bounded clock protocols and the NX 25W/40W mode pair.
+wyk ALL=(root) NOPASSWD: /usr/local/sbin/perceptbudget-clocks inspect, /usr/local/sbin/perceptbudget-clocks restore, /usr/local/sbin/perceptbudget-clocks runtime --seconds 120, /usr/local/sbin/perceptbudget-clocks runtime3 --seconds 120, /usr/local/sbin/perceptbudget-clocks runtime3-15w --seconds 120, /usr/sbin/nvpmodel -m 3, /usr/sbin/nvpmodel -m 4, /usr/bin/true ""
 RULES
 }
 
@@ -81,5 +81,5 @@ chmod 0440 "$pb_rule_tmp"
 /usr/sbin/visudo -cf "$pb_rule_tmp"
 mv -T -- "$pb_rule_tmp" "$pb_policy"
 /usr/sbin/visudo -c
-echo 'INSTALLED: exact120-second two/three-state clock protocols, inspect, restore, and /usr/bin/true.'
+echo 'INSTALLED: bounded clock protocols and exact NX 25W/40W mode switches.'
 echo 'No model started, no frequencies changed. Other sudo commands still require authorization.'

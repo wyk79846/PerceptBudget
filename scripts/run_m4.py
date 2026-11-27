@@ -83,6 +83,8 @@ def main():
     parser.add_argument('--phase-refresh',action='store_true',help='M3: suppress repeated event refresh within an already refreshed motion phase')
     parser.add_argument('--simplified-refresh',action='store_true',help='Combine active phase memory, turn-direction identity and smooth-bend filtering; allow the H50 window instead of a20/30-step cap')
     parser.add_argument('--energy-refresh',action='store_true',help='Simplified Full plus prediction-consistency filtering and a20-step ordinary feedback window; no30-step cap')
+    parser.add_argument('--no-fresh-plan-window',action='store_true',
+        help='Energy-refresh ablation: keep consistency filtering but admit new ordinary cues inside the fresh-plan window')
     parser.add_argument('--consistent-gripper',action='store_true',
         help='Skip gripper refreshes already present at matching times in the preceding prediction')
     parser.add_argument('--action-signals',type=Path,
@@ -134,6 +136,8 @@ def main():
         parser.error('--action-signals requires --acceptance-group m3 --energy-refresh')
     if args.consistent_gripper and (args.acceptance_group!='m3' or not args.energy_refresh):
         parser.error('--consistent-gripper requires --acceptance-group m3 --energy-refresh')
+    if args.no_fresh_plan_window and (args.acceptance_group!='m3' or not args.energy_refresh):
+        parser.error('--no-fresh-plan-window requires --acceptance-group m3 --energy-refresh')
     if args.fast_every_event and not args.fast_critical:
         parser.error('--fast-every-event requires --fast-critical')
     if args.critical_high and (args.acceptance_group!='m3' or not args.three_frequency or not args.energy_refresh or args.full_energy):
@@ -310,6 +314,8 @@ def main():
     if args.energy_refresh:
         cfg.update(m3_feedback_policy='overlap_pacing_v3' if args.consistent_gripper else 'overlap_pacing_v2',
             m3_feedback_minimum_steps=20)
+    if args.no_fresh_plan_window:
+        cfg['m3_fresh_plan_window_enabled']=False
     if args.action_signals:
         from perceptbudget.action_signal_experiment import load_settings as load_action_signals
         cfg['m3_action_signal_settings']=load_action_signals(args.action_signals)
@@ -427,6 +433,7 @@ def main():
             event_identity=cfg.get('m3_event_identity'),ordinary_turn_policy=cfg.get('m3_ordinary_turn_policy'),full_approach_delta=args.full_approach_delta,
             max_refresh_interval=cfg.get('m3_max_refresh_interval'),
             feedback_policy=cfg.get('m3_feedback_policy'),feedback_minimum_steps=cfg.get('m3_feedback_minimum_steps'),
+            fresh_plan_window_enabled=cfg.get('m3_fresh_plan_window_enabled',True),
             action_signal_settings=cfg.get('m3_action_signal_settings'),
             compute_profiles=['baseline','gpu_emc'] if cfg['m4_enabled'] or args.low_full else ['baseline'],
             policies=10 if cfg['m4_enabled'] else 1,
@@ -454,6 +461,10 @@ def main():
         if args.acceptance_group:cfg['m4_precompiled_environments']=True
         from scripts.eval_pooled_views import CLEANUP_GATE
         result=recording_session(cfg,settings,args.run_dir,CLEANUP_GATE)
+        if cfg.get('m5_initial_state_indices') is not None and not cfg.get('m5_retain_trial_artifacts', True):
+            _write_json_atomically(args.run_dir/'summary.json',dict(
+                status=result['status'],completed=len(result['episodes'])))
+            return 0
         # Audit selected compute frequency, not M3's fixed high-frequency assumption.
         from perceptbudget.m4_acceptance import clock_audit
         audits=[];service_ledgers=[]
@@ -461,7 +472,8 @@ def main():
         for row in result['episodes']:
             if cfg.get('m5_initial_state_indices') is not None:
                 audits.append(row['m5_clock_audit'])
-                service_ledgers.append(row['m5_service_ledger'])
+                if 'm5_service_ledger' in row:
+                    service_ledgers.append(row['m5_service_ledger'])
                 continue
             run=Path(row['run']);audit=clock_audit(run)
             _write_json_atomically(run/'m4_clock_audit.json',audit);audits.append(audit)

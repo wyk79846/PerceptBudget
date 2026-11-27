@@ -1,4 +1,4 @@
-"""Larger wrist monitor: residual image encoder plus measured jaw aperture."""
+"""Temporal wrist monitors: residual image encoders and measured jaw aperture."""
 import torch
 from torch import nn
 
@@ -18,12 +18,13 @@ class ResidualBlock(nn.Module):
 
 class TemporalGripCNN(nn.Module):
     """Previous/current RGB share one encoder; proprioception contains no labels."""
-    def __init__(self):
+    def __init__(self, *, channels=(16,32,64,96,128)):
         super().__init__()
-        self.features=nn.Sequential(nn.Conv2d(6,16,5,2,2,bias=False),nn.BatchNorm2d(16),nn.ReLU(),
-            ResidualBlock(16,32,2),ResidualBlock(32,64,2),ResidualBlock(64,96,2),
-            ResidualBlock(96,128))
-        self.visual=nn.Sequential(nn.AdaptiveAvgPool2d((4,4)),nn.Flatten(),nn.Linear(2048,64),
+        a,b,c,d,e=channels
+        self.features=nn.Sequential(nn.Conv2d(6,a,5,2,2,bias=False),nn.BatchNorm2d(a),nn.ReLU(),
+            ResidualBlock(a,b,2),ResidualBlock(b,c,2),ResidualBlock(c,d,2),
+            ResidualBlock(d,e))
+        self.visual=nn.Sequential(nn.AdaptiveAvgPool2d((4,4)),nn.Flatten(),nn.Linear(e*16,64),
             nn.ReLU(),nn.Dropout(.1))
         self.proprioception=nn.Sequential(nn.Linear(2,16),nn.ReLU())
         self.classifier=nn.Linear(80,2)
@@ -32,3 +33,15 @@ class TemporalGripCNN(nn.Module):
         visual=self.visual(self.features(images))
         state=self.proprioception(gripper)
         return self.classifier(torch.cat((visual,state),dim=1))
+
+
+class SmallTemporalGripCNN(TemporalGripCNN):
+    """Opt-in half-width encoder; temporal inputs and state features are unchanged."""
+    def __init__(self):
+        super().__init__(channels=(8,16,32,48,64))
+
+
+class MediumTemporalGripCNN(TemporalGripCNN):
+    """Opt-in 302k-parameter encoder with the original temporal and jaw inputs."""
+    def __init__(self):
+        super().__init__(channels=(12,24,48,64,80))

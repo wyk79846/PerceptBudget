@@ -25,6 +25,32 @@ def buffer_count(queue, step):
     return end - step
 
 
+def supply_interruptions(rows, stop):
+    """Record each pause and each run of empty action-buffer ticks."""
+    events = {'buffer': [], 'critical': [], 'visual': []}
+    for index, row in enumerate(rows):
+        step = row['step']
+        visual_wait = row.get('visual_monitor_wait_seconds', 0.)
+        if visual_wait:
+            events['visual'].append(dict(step=step, seconds=visual_wait))
+        elif row['critical_wait_seconds']:
+            events['critical'].append(dict(step=step, seconds=row['critical_wait_seconds']))
+        if row['source'] is not None:
+            continue
+        # Use the next tick's start so its critical or visual pause is counted
+        # separately. The last empty tick ends when the episode terminates.
+        end = rows[index + 1]['tick_monotonic'] if index + 1 < len(rows) else stop
+        seconds = end - row['action_start_monotonic']
+        buffer_events = events['buffer']
+        previous = buffer_events[-1] if buffer_events else None
+        if previous and previous['step'] + previous['steps'] == step:
+            previous['steps'] += 1
+            previous['seconds'] += seconds
+        else:
+            buffer_events.append(dict(step=step, steps=1, seconds=seconds))
+    return events
+
+
 def reference_prefix_count(queue, step, q):
     end = step
     while end in queue and queue[end][3] < q:
@@ -308,13 +334,15 @@ def run_episode(env, task, q, model, stats, config, np, torch, run_dir, stream, 
         raise ValueError('RTC VJP rollout is an isolated asynchronous condition')
     if not 0 < pending_arm_gain <= 1:
         raise ValueError('pending arm gain must be in (0, 1]')
+    retain_images = config.get('m5_retain_trial_artifacts', True)
     def setup_memory(stage):
         if config.get('m3_ordinary_fast_context'):
             from perceptbudget.rtc_memory import memory_record
             from perceptbudget.experiment import _write_json_atomically
             row = dict(memory_record(torch, stage), monotonic=time.monotonic())
             _write_json_atomically(run_dir/'setup_memory.json', row)
-            print('episode_setup='+json.dumps(row), flush=True)
+            if retain_images:
+                print('episode_setup='+json.dumps(row), flush=True)
     setup_memory('before_environment_reset')
     if prepared_start is None:
         observation, hz = base._prepare_env_episode(env, task, np)
@@ -328,9 +356,17 @@ def run_episode(env, task, q, model, stats, config, np, torch, run_dir, stream, 
     base._seed_process(7, np, torch)
     period = 1 / hz
     queue, requests, commits, rows, frames, raw_chunks = {}, [], [], [], [], []
-    if config.get('disk_backed_frames'):
+    if retain_images and config.get('disk_backed_frames'):
         from perceptbudget.trace_frames import DiskFrames
         frames = DiskFrames(run_dir / f'q{q}{artifact_tag}_frames_spool.npy', task['max_steps']+1, np)
+
+    def record_frame(obs):
+        # Summary-only evaluation retains the first frame for the existing
+        # initial-state check. The count still tracks every captured step.
+        frame = (np.concatenate((obs['agentview_image'], obs['robot0_eye_in_hand_image']), axis=1)
+                 if retain_images or not frames else None)
+        frames.append(frame)
+
     capture = None
     if config.get('m4_lean_continue'):
         from perceptbudget.continue_camera import ContinueCapture
@@ -422,7 +458,7 @@ def run_episode(env, task, q, model, stats, config, np, torch, run_dir, stream, 
         acquisition = None
         if capture is not None:
             obs, acquisition = capture.for_request(env, obs, step)
-            frames.append(np.concatenate((obs['agentview_image'], obs['robot0_eye_in_hand_image']), axis=1))
+            record_frame(obs)
         snapshot = base._make_snapshot(obs, stats, config['state_enabled'])
         request = {
             'prediction_id': len(requests),
@@ -692,8 +728,7 @@ def run_episode(env, task, q, model, stats, config, np, torch, run_dir, stream, 
             tick = time.monotonic()
             before = snapshot_scene(env, observation)
             if capture is None:
-                frames.append(np.concatenate((observation['agentview_image'],
-                                             observation['robot0_eye_in_hand_image']), axis=1))
+                record_frame(observation)
             if visual_stop is not None and future is not None:
                 # A CNN may alarm during inference. Freeze execution first;
                 # drain the single active predictor before starting fresh Full.
@@ -908,8 +943,9 @@ def run_episode(env, task, q, model, stats, config, np, torch, run_dir, stream, 
                         inference_active_at_action=inference_active_at_action,
                         sampling_trigger=('closing_or_periodic' if cnn else
                             'periodic' if periodic else 'grasp_check'))
-                    visual_images.append(image if cnn else
-                        visual_monitor.cv.cvtColor(image,visual_monitor.cv.COLOR_RGB2GRAY))
+                    if retain_images:
+                        visual_images.append(image if cnn else
+                            visual_monitor.cv.cvtColor(image,visual_monitor.cv.COLOR_RGB2GRAY))
                     base._trace(stream,'visual_monitor',**sample)
                     scheduler.arm_visual_alarm(sample)
                     from perceptbudget.visual_monitor import stop_response
@@ -991,15 +1027,14 @@ def run_episode(env, task, q, model, stats, config, np, torch, run_dir, stream, 
             if 'actions' in request and (not any((c['prediction_id'] == request['prediction_id'] for c in commits))):
                 base._trace(stream, 'uncommitted_prediction', task_id=task['task_id'], q=q, trial_index=trial_index, condition=condition, request=request, reason='completed after final harvest; not executed')
         base._write_json_atomic(run_dir / f'q{q}{artifact_tag}_requests.json', requests)
-        if visual_monitor is not None:
+        if retain_images and visual_monitor is not None:
             base._write_json_atomic(run_dir/f'q{q}{artifact_tag}_visual_monitor.json',visual_monitor.samples)
             if visual_images:
                 np.savez_compressed(run_dir/f'q{q}{artifact_tag}_visual_monitor_frames.npz',
                     frames=np.asarray(visual_images),frame_steps=np.asarray([s['step'] for s in visual_monitor.samples]))
-        if frames:
-            if capture is None:
-                frames.append(np.concatenate((observation['agentview_image'],
-                                             observation['robot0_eye_in_hand_image']), axis=1))
+        if frames and capture is None:
+            record_frame(observation)
+        if retain_images and frames:
             np.savez_compressed(run_dir / f'q{q}{artifact_tag}_frames.npz',
                                 frames=np.asarray(frames), control_period_s=period,
                                 **({'frame_steps': np.asarray(capture.frame_steps),
@@ -1048,6 +1083,7 @@ def run_episode(env, task, q, model, stats, config, np, torch, run_dir, stream, 
         'late_hold_steps': sum((p['steps'] for p in pauses)),
         'late_hold_wall_seconds': sum((p['wall_seconds'] for p in pauses)),
         'underflow_steps': underflows,
+        'supply_interruptions': supply_interruptions(rows, stop),
         'commits': commits,
         'tail_execution_steps': sum((bool(r['source'] and r['source']['beyond_sync_q_prefix']) for r in rows)),
         'post_bootstrap_control_hz': (len(rows) - 1) / (rows[-1]['action_end_monotonic'] - rows[0]['action_end_monotonic']) if len(rows) > 1 else None,
@@ -1077,5 +1113,6 @@ def run_episode(env, task, q, model, stats, config, np, torch, run_dir, stream, 
             cost_scope='Included in whole-task wall time and board energy; request images remain separate')
     if env_audit is not None:
         result['env_forward_optimization'] = env_audit
-    print(json.dumps({k: result[k] for k in ('q', 'status', 'steps', 'real_seconds', 'post_bootstrap_control_hz', 'tail_execution_steps', 'field_checks')}, ensure_ascii=False), flush=True)
+    if retain_images:
+        print(json.dumps({k: result[k] for k in ('q', 'status', 'steps', 'real_seconds', 'post_bootstrap_control_hz', 'tail_execution_steps', 'field_checks')}, ensure_ascii=False), flush=True)
     return result

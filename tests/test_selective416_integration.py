@@ -19,16 +19,17 @@ def test_stateful_prefix_families_dispatch_despite_range_overlap(monkeypatch):
         fallback='root'
         def __init__(self,lengths):self.entries={n:(n,n) for n in lengths}
         def select(self,n):return self.entries.get(n,('root',None))
-    def prepare(self,lengths,progress=None):
-        calls.append(list(lengths));self.step_bank=Bank(lengths)
+    def prepare(self,lengths,*,progress=None,prepare_recovery=True):
+        calls.append((list(lengths),prepare_recovery));self.step_bank=Bank(lengths)
         return dict(prepare_seconds=0.)
     monkeypatch.setattr(OriginalOpenPiRTCAdapter,'prepare_step_bank',prepare)
     a=object.__new__(FreshViewRTCAdapter)
+    a.position_policy=None
     full=list(range(650,667));fast=[n-96 for n in full]
     a.config=dict(m2_visual_fast_mode='selective416',source_prefix_coverage_rule='h50_state8_tokenizer_bounds_v1',m2_visual_prefix_coverage=dict(full=full,fast=fast))
     a.torch=SimpleNamespace(cuda=SimpleNamespace(graph_pool_handle=object))
     a.prepare_step_bank(full+fast)
-    assert calls==[full,fast]
+    assert calls==[(full,True),(fast,False)]
     assert a.step_bank.select(560)==(560,560)
     assert a.step_bank.select(660)==(660,660)
 

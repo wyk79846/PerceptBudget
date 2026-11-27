@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Evaluate the frozen M4 and q10 over all 50 official states per LIBERO task."""
+"""Evaluate selected methods over all 50 official states per LIBERO task."""
 import argparse
 from datetime import datetime, timezone
 import fcntl
@@ -13,13 +13,17 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 PYTHON = '/home/wyk/venvs/lutvla/bin/python'
-OUTPUT = ROOT.parent / '任务产出/perceptbudget'
 POINTER = Path('/tmp/perceptbudget-m5-current.json')
 LIVE_TEXT = Path('/tmp/perceptbudget-m5-progress.txt')
+METHODS = ('m4_final', 'q10', 'q15', 'q20', 'q25', 'q30', 'q40')
 
 
 def read(path):
     return json.loads(Path(path).read_text())
+
+
+def output_root():
+    return Path(read(ROOT/'config.json')['output_root'])
 
 
 def write(path, value):
@@ -36,6 +40,21 @@ def energy_summary(rows):
     return dict(total_energy_j=total, missing_energy_episodes=len(rows)-len(measured),
                 energy_complete_episodes=len(measured), energy_complete_successes=successes,
                 energy_per_success_j=total/successes if successes else None)
+
+
+def supply_summary(rows):
+    empty_steps = [row['underflow_steps'] for row in rows if row.get('underflow_steps') is not None]
+    measured = [row['supply_interruptions'] for row in rows
+                if row.get('supply_interruptions') is not None]
+    totals = {}
+    if measured:
+        for reason in ('buffer', 'critical', 'visual'):
+            events = [event for episode in measured for event in episode[reason]]
+            totals[reason] = dict(events=len(events), seconds=sum(event['seconds'] for event in events))
+    underflow_steps = sum(empty_steps) if empty_steps and len(empty_steps) == len(rows) else None
+    return dict(underflow_steps=underflow_steps,
+                supply_measured_episodes=len(measured),
+                missing_supply_episodes=len(rows)-len(measured), supply_interruptions=totals)
 
 
 ENERGY_NOTE = '每成功任务能量＝能耗完整回合的总能量（含失败）÷其中成功回合数；成功率仍按全部回合计算。'
@@ -86,33 +105,34 @@ def refresh_energy_display(folder):
     return result['status']
 
 
-def prepare(seed):
+def prepare(seed, methods=('m4_final', 'q10'), retain_details=False):
     protocol = read(ROOT / 'm5_eval.json')
     development = read(ROOT / 'mechanism1_development.json')
     if seed in development['all_rule_or_model_training_and_calibration_seeds']:
         raise ValueError('Choose a seed outside the recorded development seeds')
     release=read(ROOT/'m4_final.json')
+    arguments=release['arguments']
+    signals=Path(arguments[arguments.index('--action-signals')+1].format(
+        project=str(ROOT), release=release['release_directory']))
+    if not signals.is_absolute():
+        signals=ROOT/signals
+    methods=list(methods)
     stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
-    folder = OUTPUT / 'M5' / f"{stamp}-official50-seed{seed}-{release['release']}"
+    folder = output_root() / 'M5' / f"{stamp}-official50-seed{seed}-{release['release']}"
     folder.mkdir(parents=True)
-    write(folder/'action_signals.json',read(ROOT/release['action_signals']))
+    (folder/'action_signals.json').write_bytes(signals.read_bytes())
     plan = dict(seed=seed, initial_state_indices=protocol['initial_state_indices'],
         suites=protocol['suites'], task_ids=protocol['task_ids_per_suite'],
-        episodes_per_method=protocol['episodes_per_method'], methods=['m4_final','q10'],
-        total=protocol['episodes_per_method']*2, created_utc=stamp,
+        episodes_per_method=protocol['episodes_per_method'], methods=methods,
+        total=protocol['episodes_per_method']*len(methods), created_utc=stamp,
         release_profile=release, max_steps=protocol['max_control_steps'],
-        energy_scope='module_input_task_start_to_terminal; inference drain also reported separately',
-        order='For each task: M4 init0..49, then q10 init0..49, then advance to the next task',
+        energy_scope='module_input_task_start_to_terminal',
+        order='For each task, run init0..49 for each method in the listed order',
         model_lifetime='One resident Full model through all task-paired blocks; restart only for RAM/OOM',
+        retain_trial_artifacts=retain_details,
         execution_ready=True,
         parameter_updates=False, environment_hard_reset=True)
     write(folder / 'plan.json', plan)
-    protocol.update(seed=seed, status='prepared', selected_session=str(folder),
-        implementation_status='scripts/run_m5.py; one resident model per method, official states0..49')
-    protocol['development_overlap']['reporting'] = (
-        'Selected evaluation seed is outside the recorded development seeds. '
-        'Official initial states are shared with the benchmark; this is not a new-task generalization test.')
-    write(ROOT / 'm5_eval.json', protocol)
     write(POINTER, dict(run=str(folder), progress=str(folder/'progress.md'),
                        log=str(folder/'run.log'), seed=seed))
     return folder
@@ -154,8 +174,8 @@ class Campaign:
                 failures=state['completed']-successes,
                 success_rate=successes/state['completed'] if state['completed'] else None,
                 **energy_summary(rows),
+                **supply_summary(rows),
                 task_seconds=sum(r.get('wall_seconds',0) or 0 for r in rows),
-                underflow_steps=sum(r.get('underflow_steps',0) or 0 for r in rows),
                 infeasible_episodes=sum(r['outcome']=='rtc_infeasible' for r in rows),
                 model_loads=state.get('model_loads',0),
                 per_suite={suite:dict(completed=sum(r['suite']==suite for r in rows),
@@ -190,7 +210,10 @@ class Campaign:
         for suite in self.plan['suites']:
             cells = [groups[m]['per_suite'][suite] for m in methods]
             lines.append('|'+suite+'|'+ '|'.join(f"{c['completed']}／{c['successes']}" for c in cells)+'|')
-        lines += ['', '能量主表为任务启动至终止的模块输入积分，结束后在途推理的收尾另存。',
+        energy_scope = '能量主表为任务启动至终止的模块输入积分。'
+        if self.plan.get('retain_trial_artifacts'):
+            energy_scope += '结束后在途推理的收尾另存。'
+        lines += ['', energy_scope,
                   ENERGY_NOTE,
                   '所有成功与失败均保留；功耗缺测不重跑，缺测回合不填零或估算。',
                   '仅RAM/OOM中断自动续测未完成回合。', '',
@@ -198,6 +221,14 @@ class Campaign:
         for method,group in groups.items():
             if group['missing_energy_episodes']:
                 lines += ['', missing_energy_note(method,group)]
+            interruptions = group['supply_interruptions']
+            if interruptions:
+                supply_labels = {'buffer':'缓冲耗尽', 'critical':'关键点停等', 'visual':'视觉报警停等'}
+                details = '，'.join(f"{supply_labels[reason]} {value['events']} 次（{value['seconds']:.2f} 秒）"
+                                   for reason, value in interruptions.items())
+                lines += ['', f"{method}：断供统计覆盖 {group['supply_measured_episodes']}/{group['completed']} 回合，{details}。"]
+            if group['missing_supply_episodes']:
+                lines += ['', f"{method}：{group['missing_supply_episodes']} 回合完整断供记录缺测。"]
             if group['infeasible_episodes']:
                 lines += ['', f"{method}：{group['infeasible_episodes']}回合因RTC预计服务时间超过剩余动作而提前终止，单列为配置不可行；计入非成功回合及终止前实测能量，不冒充实际断供。"]
         if error:
@@ -257,7 +288,7 @@ class Campaign:
         if self.plan.get('execution_ready') is False:
             raise RuntimeError('Evaluation is on hold; connect the requested resident task-paired order before launching')
         try:
-            with (OUTPUT/'.async_gpu.lock').open('a') as lock:
+            with (output_root()/'.async_gpu.lock').open('a') as lock:
                 fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
                 subprocess.run(['sudo','-n','/usr/bin/true'],check=True)
                 self.run_paired()
@@ -276,7 +307,11 @@ def main():
     parser.add_argument('--worker',action='store_true')
     parser.add_argument('--paired',action='store_true')
     parser.add_argument('--watch-energy-display',action='store_true')
-    parser.add_argument('--method',choices=('m4_final','q10','q15','q20','q25','q30','q40'))
+    parser.add_argument('--method',choices=METHODS)
+    parser.add_argument('--methods',nargs='+',choices=METHODS,
+                        help='Select methods for a new evaluation (default: m4_final q10)')
+    parser.add_argument('--retain-trial-artifacts',action='store_true',
+                        help='Retain detailed episode artifacts for a new evaluation')
     parser.add_argument('--attempt',type=Path)
     parser.add_argument('--resume-record',type=Path)
     args=parser.parse_args()
@@ -292,7 +327,12 @@ def main():
             return paired_worker(args.run_dir)
         from perceptbudget.m5_evaluation import worker
         return worker(args.run_dir,args.method,args.attempt,args.resume_record)
-    folder=args.run_dir or prepare(args.seed)
+    if args.run_dir and (args.methods or args.retain_trial_artifacts):
+        parser.error('An existing evaluation uses the methods and retention in its saved plan')
+    if args.methods and len(args.methods) != len(set(args.methods)):
+        parser.error('List each method only once')
+    folder=args.run_dir or prepare(args.seed,args.methods or ('m4_final','q10'),
+                                   args.retain_trial_artifacts)
     print('session_dir='+str(folder),flush=True)
     campaign=Campaign(folder)
     if args.prepare:

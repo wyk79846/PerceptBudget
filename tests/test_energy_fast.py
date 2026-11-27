@@ -235,7 +235,7 @@ def test_mild_fast_uses_shorter_real_encoder_and_exact_geometry_bank(monkeypatch
     lengths,coverage=visual_prefixes(list(range(646,663)),477,32,
         fast_visual_tokens=464,fast_mode='selective464')
     prepared=[]
-    def prepare(self,family,progress=None):
+    def prepare(self,family,*,progress=None,prepare_recovery=True):
         prepared.append(family)
         self.step_bank=SimpleNamespace(entries={n:(n,n) for n in family},fallback='frozen')
         return dict(prepare_seconds=0.)

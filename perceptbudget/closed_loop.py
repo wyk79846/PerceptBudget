@@ -171,6 +171,8 @@ def recording_session(config, settings, directory, cleanup_gate):
     with environment_context(directory, preflight_tasks, config) as cache:
         record = resident_quality(cfg, directory, 'full', cleanup_gate=cleanup_gate,
                                   task_plan=[tuple(t) for t in settings['calibration_tasks']], record_only=True)
+    if cfg.get('m5_initial_state_indices') is not None and not cfg.get('m5_retain_trial_artifacts', True):
+        return dict(status=record['status'],episodes=record['episodes'])
     reports = [json.loads(Path(e['action_events']).read_text()) for e in record['episodes']]
     result = summarize(directory, reports, model_loads=record['model_loads'],
                        suffix_loads=record['suffix_loads'], episodes=record['episodes'])
@@ -294,6 +296,9 @@ class DeadlineRuntime:
             raise ValueError('Ordinary turns require directional event identity')
         self.feedback_policy=config.get('m3_feedback_policy')
         self.feedback_minimum=config.get('m3_feedback_minimum_steps',20)
+        self.fresh_plan_window_enabled=config.get('m3_fresh_plan_window_enabled',True)
+        if type(self.fresh_plan_window_enabled) is not bool:
+            raise ValueError('Fresh-plan window setting must be boolean')
         self.full_approach_delta=config.get('m3_full_approach_delta')
         if self.full_approach_delta is not None and (self.ordinary_turn_policy!='context_v1'
                 or not math.isfinite(self.full_approach_delta) or not 0<self.full_approach_delta<1):
@@ -531,6 +536,7 @@ class DeadlineRuntime:
                     period=forecast_proof['source_period_seconds'],response_seconds=response,
                     margin_seconds=self.margin.seconds,minimum_steps=self.feedback_minimum,
                     actions=current['phase_actions'],reference=reference,config=self.events_config,policy=self.feedback_policy,
+                    fresh_plan_window_enabled=getattr(self,'fresh_plan_window_enabled',True),
                     full_approach_steps=([r['target_step'] for r in current['ordinary_turn_review']
                         if r.get('full_approach',{}).get('requires_full')] if self.full_approach_delta is not None else None))
             ignored={(e['kind'],e['target_step']) for e in current['feedback_review']['events'] if e['suppress']}

@@ -135,12 +135,20 @@ def test_predicted_class_uses_its_own_abstention_threshold():
     assert occupancy_state(probs,[.90,.98])==['held','unknown','empty']
 
 
-def test_temporal_checkpoint_uses_actual_previous_image_and_jaw_width(tmp_path):
-    from perceptbudget.grip_temporal import TemporalGripCNN
+@pytest.mark.parametrize('architecture',['TemporalGripCNN','SmallTemporalGripCNN','MediumTemporalGripCNN'])
+def test_temporal_checkpoint_uses_actual_previous_image_and_jaw_width(tmp_path,architecture):
+    from perceptbudget.grip_temporal import TemporalGripCNN,SmallTemporalGripCNN,MediumTemporalGripCNN
+    model_type={'TemporalGripCNN':TemporalGripCNN,'SmallTemporalGripCNN':SmallTemporalGripCNN,
+                'MediumTemporalGripCNN':MediumTemporalGripCNN}[architecture]
     path=tmp_path/'temporal.pt'
-    torch.save(dict(state_dict=TemporalGripCNN().state_dict(),architecture='TemporalGripCNN',
+    torch.save(dict(state_dict=model_type().state_dict(),architecture=architecture,
                     confidence=[.9,.9],temperature=1.,input_size=160),path)
+    rng_state=torch.random.get_rng_state()
     monitor=GripOccupancyMonitor(path);seen=[]
+    assert torch.equal(torch.random.get_rng_state(),rng_state)
+    assert all(p.device.type=='cpu' for p in monitor.model.parameters())
+    with torch.inference_mode():
+        assert monitor.model(torch.zeros(1,6,160,160),torch.zeros(1,2)).shape==(1,2)
     class Capture(torch.nn.Module):
         def forward(self,images,gripper):
             seen.append((images.clone(),gripper.clone()))

@@ -116,7 +116,7 @@ def train(root,images,labels,items):
     torch.set_num_threads(4);torch.manual_seed(11)
     device='cuda' if torch.cuda.is_available() else 'cpu'
     x=torch.as_tensor(images.transpose(0,3,1,2).copy(),device=device,dtype=torch.float32)/255.
-    temporal=plan.get('architecture')=='TemporalGripCNN'
+    temporal=plan.get('architecture') in ('TemporalGripCNN','SmallTemporalGripCNN','MediumTemporalGripCNN')
     gripper=(torch.tensor([[r['width_m']/.08,(r['width_m']-r['previous_width_m'])/.08]
                            for r in items],device=device,dtype=torch.float32) if temporal else None)
     y=torch.as_tensor(labels,device=device)
@@ -126,8 +126,10 @@ def train(root,images,labels,items):
         if len(set(labels[ids].tolist()))!=2:raise RuntimeError('Need both classes in '+split)
     pool_grid=plan.get('pool_grid',2);temperature=plan.get('temperature',1.)
     if temporal:
-        from perceptbudget.grip_temporal import TemporalGripCNN
-        model=TemporalGripCNN().to(device)
+        from perceptbudget.grip_temporal import TemporalGripCNN,SmallTemporalGripCNN,MediumTemporalGripCNN
+        temporal_model={'TemporalGripCNN':TemporalGripCNN,'SmallTemporalGripCNN':SmallTemporalGripCNN,
+                        'MediumTemporalGripCNN':MediumTemporalGripCNN}[plan['architecture']]
+        model=temporal_model().to(device)
     else:model=GripOccupancyCNN(pool_grid=pool_grid).to(device)
     def forward(image,ids):return model(image,gripper[ids]) if temporal else model(image)
     optimizer=torch.optim.AdamW(model.parameters(),lr=plan.get('learning_rate',.001),weight_decay=plan.get('weight_decay',.0001))
@@ -246,7 +248,7 @@ def train(root,images,labels,items):
         pool_grid=pool_grid,temperature=temperature,plan=plan)
     torch.save(checkpoint,root/'model.pt')
     def measure(device_name):
-        net=(TemporalGripCNN() if temporal else GripOccupancyCNN(pool_grid=pool_grid)).to(device_name)
+        net=(temporal_model() if temporal else GripOccupancyCNN(pool_grid=pool_grid)).to(device_name)
         net.load_state_dict(checkpoint['state_dict']);net.eval();sample=x[:1].to(device_name)
         state=gripper[:1].to(device_name) if temporal else None
         times=[]

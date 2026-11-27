@@ -62,6 +62,16 @@ def test_three_state_optimized_apply_skips_unchanged_emc_and_cpu(control):
     assert {name for name,value in writes}=={'min_freq','max_freq'}
 
 
+def test_offline_cpu_policy_is_excluded_from_frequency_checks(control):
+    c, _ = control
+    (c.cpus[0]/'affected_cpus').write_text('0 1 2 3')
+    (c.cpus[1]/'affected_cpus').write_text('')
+    reduced = ClockControl(c.root)
+    assert reduced.cpus == c.cpus[:1]
+    assert all('policy4' not in path for path in reduced.snapshot())
+    assert all('policy4' not in path for path in reduced.actual())
+
+
 def test_unsupported_emc_rejected_before_any_write(control):
     c, writes = control
     (c.emc/'dvfs_table').write_text('vdd_core 3199000000 1')
@@ -95,6 +105,40 @@ def test_emc_mismatch_reports_actual_and_does_not_accept_rounding(control):
     (c.emc/'rate').write_text('2752000000')
     with patch('time.monotonic', side_effect=[0, 1]), pytest.raises(RuntimeError, match='actual=2752000000'):
         c.wait_emc(2750000000)
+
+
+def test_runtime_halts_bandwidth_manager_and_restores_its_state(control):
+    c, writes = control
+    c.bwmgr_halt.parent.mkdir(parents=True)
+    c.bwmgr_halt.write_text('0')
+    (c.emc/'mrq_rate_locked').write_text('0')
+    saved = c.snapshot()
+
+    c.prepare_runtime()
+    c.apply_changed('gpu_emc')
+
+    assert writes.index(('mrq_rate_locked', 1)) < writes.index(('bwmgr_halt', 1))
+    assert writes.index(('bwmgr_halt', 1)) < writes.index(('rate', 2133000000))
+    assert c.read(c.bwmgr_halt) == 1
+    c.restore(saved)
+    assert c.snapshot() == saved
+
+
+def test_restore_waits_for_cpu_bounds_to_settle(control):
+    c, _ = control
+    saved = c.snapshot()
+    c.apply('cpu1190')
+    minimum = c.cpus[0]/'scaling_min_freq'
+    previous = iter([1190400])
+    read = c.read
+
+    def delayed_update(path):
+        return next(previous, read(path)) if path == minimum else read(path)
+
+    with patch.object(c, 'read', side_effect=delayed_update), patch('time.sleep') as sleep:
+        c.restore(saved)
+    sleep.assert_called_once_with(.002)
+    assert c.snapshot() == saved
 
 
 def test_restore_rejects_arbitrary_nodes(control):

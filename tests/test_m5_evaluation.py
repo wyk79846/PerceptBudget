@@ -23,7 +23,7 @@ def test_fixed_baseline_worker_forwards_actual_q_without_fast_or_cnn(tmp_path,mo
     release=tmp_path/'release';release.mkdir()
     (release/'base_config.json').write_text(json.dumps(dict(output_root=str(tmp_path),screen={})))
     (tmp_path/'plan.json').write_text(json.dumps(dict(seed=8,initial_state_indices=list(range(50)),
-        rtc_infeasible_policy='end_episode',
+        rtc_infeasible_policy='end_episode',retain_trial_artifacts=False,
         release_profile=dict(release_directory=str(release)))))
     captured=[]
     def inspect():
@@ -31,6 +31,7 @@ def test_fixed_baseline_worker_forwards_actual_q_without_fast_or_cnn(tmp_path,mo
         config=run_m4.load_config()
         assert config['evaluation_seed']==8 and config['output_root']==str(tmp_path/method)
         assert config['rtc_infeasible_policy']=='end_episode'
+        assert config['m5_retain_trial_artifacts'] is False
         return 0
     monkeypatch.setattr(run_m4,'main',inspect)
     assert worker(tmp_path,method,tmp_path/'worker',task_index=34)==0
@@ -54,7 +55,8 @@ def test_baseline_only_resume_restarts_before_m4_and_retains_completed_trials(tm
     from scripts import eval_q as base
     from perceptbudget import m5_evaluation as evaluation,shared_visual_context
     plan=dict(seed=8,suites=[suite],task_ids=[0,1],methods=['m4_final',baseline],
-        initial_state_indices=[0],release_profile=dict(environment_model_cache_source='unused'))
+        initial_state_indices=[0],retain_trial_artifacts=False,
+        release_profile=dict(environment_model_cache_source='unused'))
     (tmp_path/'plan.json').write_text(json.dumps(plan))
     method=tmp_path/'m4_final';method.mkdir()
     (method/'progress.json').write_text(json.dumps(dict(rows=[dict(
@@ -130,8 +132,9 @@ def test_frame_scratch_is_removed_only_after_a_nonempty_archive_exists(tmp_path)
 
 
 @pytest.mark.parametrize('frequency_ok',[True,False])
-def test_power_gap_preserves_outcome_but_does_not_hide_bad_frequency(tmp_path,frequency_ok):
-    from perceptbudget.m5_evaluation import finish_trial
+@pytest.mark.parametrize('retain_details',[True,False])
+def test_power_gap_preserves_outcome_but_does_not_hide_bad_frequency(tmp_path,frequency_ok,retain_details):
+    from perceptbudget.m5_evaluation import discard_trial_details, finish_trial
     rtc=tmp_path/'rtc';rtc.mkdir()
     (tmp_path/'run.json').write_text(json.dumps(dict(config_snapshot=dict(candidate_q=[10]))))
     readings=[dict(timestamp_monotonic=t,power_mw=10000,error=None)
@@ -146,8 +149,9 @@ def test_power_gap_preserves_outcome_but_does_not_hide_bad_frequency(tmp_path,fr
     sample=dict(status='SAMPLE',monotonic=.5,
         actual={'class/devfreq/17000000.gpu/cur_freq':1173000000 if frequency_ok else 816000000})
     (rtc/'runtime_clocks.jsonl').write_text(json.dumps(sample)+'\nRESTORED\n')
-    row=dict(outcome='success',steps=246)
-    config=dict(evaluation_init_state_index=21,evaluation_seed=8)
+    row=dict(suite='libero_spatial',task_id=0,outcome='success',steps=246,audit_passed=True)
+    config=dict(evaluation_init_state_index=21,evaluation_seed=8,m5_method='q10',
+                m5_retain_trial_artifacts=retain_details)
     if not frequency_ok:
         with pytest.raises(RuntimeError,match='frequency/restoration'):
             finish_trial(tmp_path,row,config,[request])
@@ -156,10 +160,74 @@ def test_power_gap_preserves_outcome_but_does_not_hide_bad_frequency(tmp_path,fr
     finish_trial(tmp_path,row,config,[request])
     saved=json.loads((tmp_path/'m5_trial.json').read_text())
     assert saved['outcome']=='success' and saved['initial_state_index']==21
-    assert saved['energy_status']=='incomplete' and saved['total_energy_j'] is None
-    assert saved['m5_clock_audit']['frequency_passed']
-    assert not saved['m5_clock_audit']['passed']
-    assert (tmp_path/'service_continue_ledger.json').exists()
+    assert saved['total_energy_j'] is None
+    assert (tmp_path/'service_continue_ledger.json').exists() == retain_details
+    if retain_details:
+        assert saved['energy_status']=='incomplete'
+        assert saved['m5_clock_audit']['frequency_passed']
+        assert not saved['m5_clock_audit']['passed']
+    else:
+        assert saved['mean_power_w'] is None
+        assert rtc.exists()
+        discard_trial_details(tmp_path)
+        discard_trial_details(tmp_path)
+        assert not rtc.exists()
+        assert not (tmp_path/'summary.json').exists()
+        assert json.loads((tmp_path/'m5_trial.json').read_text()) == saved
+
+
+def test_summary_uses_task_power_interval_and_recovers_before_cleaning(tmp_path,monkeypatch):
+    from perceptbudget import m4_acceptance
+    from perceptbudget.m5_evaluation import (
+        LEGACY_SUMMARY_FIELDS, discard_trial_details, finish_trial, reconcile_summary_trials,
+    )
+    from scripts.probe_delay_buffer import supply_interruptions
+
+    method_root=tmp_path/'q20'
+    run=method_root/'M4'/'trial-1'
+    rtc=run/'rtc'
+    rtc.mkdir(parents=True)
+    (rtc/'trace.jsonl').write_text('temporary trace\n')
+    rows = [
+        dict(step=0, source=None, tick_monotonic=0., action_start_monotonic=0., critical_wait_seconds=0.),
+        dict(step=1, source=None, tick_monotonic=.05, action_start_monotonic=.05, critical_wait_seconds=0.),
+        dict(step=2, source=0, tick_monotonic=.1, action_start_monotonic=.35, critical_wait_seconds=.25),
+        dict(step=3, source=1, tick_monotonic=.4, action_start_monotonic=.9,
+             critical_wait_seconds=.5, visual_monitor_wait_seconds=.5),
+    ]
+    interruptions = dict(buffer=[dict(step=0, steps=2, seconds=.1)],
+                         critical=[dict(step=2, seconds=.25)], visual=[dict(step=3, seconds=.5)])
+    assert supply_interruptions(rows, .95) == interruptions
+    episode=dict(real_seconds=8, power=dict(total_energy_mj=84000), steps=4,
+                 underflow_steps=[0,1], supply_interruptions=interruptions)
+    (run/'summary.json').write_text(json.dumps(dict(episode=episode)))
+    monkeypatch.setattr(m4_acceptance,'clock_audit',lambda _:dict(
+        compute_windows=[dict(matches=True)],restored=True))
+    row=dict(suite='libero_goal',task_id=3,outcome='timeout',audit_passed=True,
+             wall_seconds=10,underflow_steps=31)
+    config=dict(evaluation_init_state_index=21,evaluation_seed=8,m5_method='q20',
+                m5_retain_trial_artifacts=False)
+    with pytest.raises(ValueError,match='committed'):
+        discard_trial_details(run)
+
+    finish_trial(run,row,config,[])
+    expected=dict(method='q20',evaluation_seed=8,suite='libero_goal',task_id=3,
+                  initial_state_index=21,outcome='timeout',total_energy_j=84,mean_power_w=10.5,
+                  steps=4,underflow_steps=2,supply_interruptions=interruptions)
+    assert row==expected and rtc.exists()
+    assert not (method_root/'progress.json').exists()
+    legacy = {key:value for key,value in expected.items() if key in LEGACY_SUMMARY_FIELDS}
+    legacy['initial_state_index'] = 22
+    old_run=method_root/'M4'/'trial-2'
+    old_run.mkdir()
+    (old_run/'m5_trial.json').write_text(json.dumps(legacy))
+    plan=dict(suites=['libero_goal'],task_ids=[3],initial_state_indices=[21,22],seed=8)
+    reconcile_summary_trials(method_root,plan,'q20')
+    assert list(run.iterdir())==[run/'m5_trial.json']
+    restored=json.loads((method_root/'progress.json').read_text())
+    assert restored['completed']==2 and restored['successes']==0 and restored['rows']==[expected,legacy]
+    reconcile_summary_trials(method_root,plan,'q20')
+    assert json.loads((method_root/'progress.json').read_text())==restored
 
 
 def test_progress_does_not_count_missing_energy_as_zero(tmp_path,monkeypatch):
@@ -167,7 +235,8 @@ def test_progress_does_not_count_missing_energy_as_zero(tmp_path,monkeypatch):
     (tmp_path/'plan.json').write_text(json.dumps(dict(seed=8,methods=['q10'],
         suites=['libero_10'],episodes_per_method=50,total=50)))
     method=tmp_path/'q10';method.mkdir()
-    rows=[dict(suite='libero_10',outcome='success',total_energy_j=10),
+    rows=[dict(suite='libero_10',outcome='success',total_energy_j=10,underflow_steps=0,
+               supply_interruptions=dict(buffer=[],critical=[dict(step=3,seconds=.1)],visual=[])),
           dict(suite='libero_10',outcome='timeout',total_energy_j=30),
           dict(suite='libero_10',outcome='success',total_energy_j=None)]
     (method/'progress.json').write_text(json.dumps(dict(status='running',
@@ -178,7 +247,10 @@ def test_progress_does_not_count_missing_energy_as_zero(tmp_path,monkeypatch):
     assert group['success_rate']==2/3 and group['missing_energy_episodes']==1
     assert group['energy_complete_episodes']==2 and group['energy_complete_successes']==1
     assert group['energy_per_success_j']==40
+    assert group['underflow_steps'] is None and group['missing_supply_episodes']==2
+    assert group['supply_interruptions']['critical']==dict(events=1,seconds=.1)
     assert '1回合能耗缺测' in (tmp_path/'live.txt').read_text()
+    assert '2 回合完整断供记录缺测' in (tmp_path/'live.txt').read_text()
     progress_path=tmp_path/'progress.json'
     progress=json.loads(progress_path.read_text())
     progress['methods']['q10']['energy_per_success_j']=None

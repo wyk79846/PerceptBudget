@@ -49,8 +49,12 @@ def test_install_rules_allow_only_fixed_protocols():
     script=clock_access.ROOT/'scripts/install_clock_sudo.sh'
     rules=subprocess.check_output(['/bin/bash',str(script),'--dry-run'],text=True)
     assert 'runtime --seconds 120' in rules and 'runtime3 --seconds 120' in rules
+    assert '/usr/local/sbin/perceptbudget-clocks runtime3-15w --seconds 120' in rules
     assert '/usr/bin/true ""' in rules
     policy='\n'.join(line for line in rules.splitlines() if not line.startswith('#'))
+    commands=policy.split('NOPASSWD: ',1)[1].split(', ')
+    assert [cmd for cmd in commands if cmd.startswith('/usr/sbin/nvpmodel')] == [
+        '/usr/sbin/nvpmodel -m 3', '/usr/sbin/nvpmodel -m 4']
     assert 'python' not in policy.lower() and '*' not in policy
 
 

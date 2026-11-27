@@ -392,6 +392,7 @@ def resident_quality(config, directory, kind, *, resume=False, cleanup_gate=None
         scope='task0 calibration; task3 holdout; seed7/init0; no clock changes',
         holdout_policy='Full task3 collected early to avoid reloading, never used to select a camera')
     m5_states = cfg.get('m5_initial_state_indices')
+    compact_m5 = m5_states is not None and not cfg.get('m5_retain_trial_artifacts', True)
     if m5_states is not None and cfg.get('m5_resume_record'):
         prior = json.loads(Path(cfg['m5_resume_record']).read_text())
         record.update(episodes=prior['episodes'],
@@ -452,12 +453,13 @@ def resident_quality(config, directory, kind, *, resume=False, cleanup_gate=None
         record.update(scope='M5 frozen policy; official LIBERO initial states; actual async RTC',
             seed=cfg['evaluation_seed'], initial_state_indices=m5_states,
             holdout_policy='Parameters frozen before this evaluation')
-    expected = {(s, 0, v) for s, _, v in calibration_plan(kind)}
-    completed = {(r['suite'], r['task_id'], r['view']) for r in record['episodes']}
-    if calibration_only and expected <= completed:
-        record['status'] = 'completed'
-        _write_json_atomically(path, record)
-        return record
+    if calibration_only:
+        expected = {(s, 0, v) for s, _, v in calibration_plan(kind)}
+        completed = {(r['suite'], r['task_id'], r['view']) for r in record['episodes']}
+        if expected <= completed:
+            record['status'] = 'completed'
+            _write_json_atomically(path, record)
+            return record
     def save():
         _write_json_atomically(path, record)
     save()
@@ -539,13 +541,14 @@ def resident_quality(config, directory, kind, *, resume=False, cleanup_gate=None
                 if cfg.get('m4_rtc_delay_sensitivity'):
                     from perceptbudget.rtc_sensitivity import variants
                     views=variants()
-                done = {(r['suite'], r['task_id'], r['view']) for r in record['episodes']}
-                views = tuple(v for v in views if (suite, tid, v) not in done)
                 if m5_states is not None:
                     from perceptbudget.m5_evaluation import trial_key
                     done = {trial_key(r) for r in record['episodes']}
                     views = tuple(v for v in ('full',)
                         if (suite,tid,current_trial[2],v) not in done)
+                else:
+                    done = {(r['suite'], r['task_id'], r['view']) for r in record['episodes']}
+                    views = tuple(v for v in views if (suite, tid, v) not in done)
                 if not views:
                     continue
                 if adapter is not None:
@@ -927,7 +930,7 @@ def resident_quality(config, directory, kind, *, resume=False, cleanup_gate=None
                                          if r['suite']==suite and r['task_id']==tid)
                         review = compare_initial(reference, info)
                     result['initial_pair_review'] = review
-                    if record_only:
+                    if record_only and not compact_m5:
                         from perceptbudget.action_events import EventConfig, analyze_episode
                         event_record = analyze_episode(active, EventConfig(**child_cfg.get('m3_events', {})))
                         _write_json_atomically(active/'action_events.json', event_record)
@@ -944,13 +947,16 @@ def resident_quality(config, directory, kind, *, resume=False, cleanup_gate=None
                         initial_pair_review=review, inference_median_ms=result['steady_inference_median_ms']))
                     if dual_visual:
                         record['episodes'][-1].update(episode_geometry(visual_fast_mode,view!='full' or explicit_visual))
-                    if record_only:
+                    if record_only and not compact_m5:
                         record['episodes'][-1]['action_events'] = str(active/'action_events.json')
                     if m5_states is not None:
                         from perceptbudget.m5_evaluation import finish_trial
                         finish_trial(active,record['episodes'][-1],child_cfg,requests)
                     record['status'] = 'running'
                     save()
+                    if compact_m5:
+                        from perceptbudget.m5_evaluation import discard_trial_details
+                        discard_trial_details(active)
                     print('quality_episode='+json.dumps(record['episodes'][-1]), flush=True)
                     del episode, requests, result
                     checked = None

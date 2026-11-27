@@ -6,6 +6,10 @@ from pathlib import Path
 import shutil
 
 MIXED_FRONTEND_RESTART = 75
+LEGACY_SUMMARY_FIELDS = frozenset(('method', 'evaluation_seed', 'suite', 'task_id',
+                                  'initial_state_index', 'outcome', 'total_energy_j', 'mean_power_w'))
+SUMMARY_FIELDS = LEGACY_SUMMARY_FIELDS | {'steps', 'underflow_steps', 'supply_interruptions'}
+COMPACT_SCHEMAS = (LEGACY_SUMMARY_FIELDS, SUMMARY_FIELDS)
 
 
 def trial_plan(tasks, initial_states):
@@ -16,7 +20,7 @@ def trial_plan(tasks, initial_states):
 
 
 def trial_key(row):
-    return row['suite'], row['task_id'], row['initial_state_index'], row['view']
+    return row['suite'], row['task_id'], row['initial_state_index'], row.get('view', 'full')
 
 
 def compress_trace(path):
@@ -43,26 +47,48 @@ def remove_frame_spools(run):
 
 
 def finish_trial(run, row, config, requests):
-    """Complete the existing audits before compressing this new trial's logs."""
+    """Collect the measured outcome and energy after the frequency audit."""
     from perceptbudget.experiment import _write_json_atomically
     from perceptbudget.m4_acceptance import clock_audit
     from perceptbudget.service_ledger import write_run_ledger
     run = Path(run)
     clock = clock_audit(run)
+    retain_details = config.get('m5_retain_trial_artifacts', True)
     clock['frequency_passed'] = (bool(clock['compute_windows'])
         and all(check['matches'] for check in clock['compute_windows'])
         and clock['restored'])
-    _write_json_atomically(run / 'm4_clock_audit.json', clock)
     if not clock['frequency_passed']:
+        _write_json_atomically(run / 'm4_clock_audit.json', clock)
         raise RuntimeError('M5 episode frequency/restoration audit failed')
-    write_run_ledger(run)
+    if retain_details:
+        _write_json_atomically(run / 'm4_clock_audit.json', clock)
+        write_run_ledger(run)
     episode = json.loads((run / 'summary.json').read_text())['episode']
+    empty_steps = episode.get('underflow_steps')
+    supply = dict(steps=episode.get('steps'),
+                  underflow_steps=None if empty_steps is None else len(empty_steps),
+                  supply_interruptions=episode.get('supply_interruptions'))
     def energy(report):
         value = report.get('total_energy_mj')
         return None if value is None else value / 1000
+    if not retain_details:
+        if not row.get('audit_passed'):
+            raise RuntimeError('Require a passed system audit before recording the trial')
+        joules = energy(episode['power'])
+        duration = episode.get('real_seconds')
+        summary = dict(method=config['m5_method'], evaluation_seed=config['evaluation_seed'],
+                       suite=row['suite'], task_id=row['task_id'],
+                       initial_state_index=config['evaluation_init_state_index'], outcome=row['outcome'],
+                       total_energy_j=joules,
+                       mean_power_w=joules/duration if joules is not None and duration else None,
+                       **supply)
+        _write_json_atomically(run / 'm5_trial.json', summary)
+        row.clear()
+        row.update(summary)
+        return
     tail = episode.get('terminal_low')
     task_and_drain = tail['task_plus_inference_power'] if tail else episode['including_drain_power']
-    row.update(initial_state_index=config['evaluation_init_state_index'],
+    row.update(supply, initial_state_index=config['evaluation_init_state_index'],
                evaluation_seed=config['evaluation_seed'],
                m5_clock_audit=clock, m5_service_ledger=str(run / 'service_continue_ledger.json'),
                task_plus_inference_energy_j=energy(task_and_drain),
@@ -84,6 +110,56 @@ def finish_trial(run, row, config, requests):
     for path in (run / 'rtc').glob('q*_requests.json'):
         compress_trace(path)
     remove_frame_spools(run)
+
+
+def discard_trial_details(run):
+    """Clean the newly settled trial only after its summary is durable."""
+    run = Path(run)
+    marker = run / 'm5_trial.json'
+    if not marker.is_file() or json.loads(marker.read_text()).keys() not in COMPACT_SCHEMAS:
+        raise ValueError('Trial cleanup requires a committed summary-only result')
+    rtc = run / 'rtc'
+    if rtc.exists():
+        shutil.rmtree(rtc)
+    for name in ('run.json', 'summary.json', 'system_audit.json', 'action_events.json',
+                 'control_period_prior.json', 'control_period_calibration.json'):
+        (run / name).unlink(missing_ok=True)
+
+
+def reconcile_summary_trials(method_root, plan, method):
+    """Restore a certified episode if a worker stopped before saving progress."""
+    from perceptbudget.experiment import _write_json_atomically
+    progress = method_root / 'progress.json'
+    state = json.loads(progress.read_text()) if progress.exists() else {}
+    rows = list(state.get('rows', []))
+    by_key = {trial_key(row): row for row in rows}
+    allowed = {(s,t,i) for s in plan['suites'] for t in plan['task_ids']
+               for i in plan['initial_state_indices']}
+    cleanup = []
+    for marker in sorted((method_root/'M4').glob('*/m5_trial.json')):
+        if marker.is_symlink() or marker.parent.is_symlink():
+            raise ValueError('Unexpected symbolic link in official trial output')
+        row = json.loads(marker.read_text())
+        if row.keys() not in COMPACT_SCHEMAS:
+            continue
+        key = trial_key(row)
+        if (key[:3] not in allowed or row['method']!=method or row['evaluation_seed']!=plan['seed']):
+            raise ValueError('Trial summary is outside the frozen evaluation plan')
+        saved = by_key.get(key)
+        if saved is None:
+            rows.append(row)
+            by_key[key] = row
+        elif saved != row:
+            raise ValueError('Conflicting settled summaries for the same trial')
+        cleanup.append(marker.parent)
+    if len(rows) != len(state.get('rows', [])):
+        state.update(status='restored', method=method, seed=plan['seed'], rows=rows,
+                     total=len(allowed), completed=len(rows),
+                     successes=sum(row['outcome']=='success' for row in rows),
+                     active_run=None, current_trial=None, error=None)
+        _write_json_atomically(progress,state)
+    for run in cleanup:
+        discard_trial_details(run)
 
 
 def prepare_environment_cache(source, destination, tasks=None):
@@ -122,6 +198,7 @@ def worker(session, method, directory, resume_record=None, task_index=None):
     original_transition_costs = three_frequency.transition_costs
     original_write = experiment._write_json_atomically
     method_root = session / method
+    retain_details = plan.get('retain_trial_artifacts', True)
     last_count = -1
     last_progress = None
 
@@ -133,6 +210,7 @@ def worker(session, method, directory, resume_record=None, task_index=None):
                    m3_max_refresh_interval=None, m3_first_refresh_step=None,
                    m5_initial_state_indices=plan['initial_state_indices'],
                    m5_resume_record=str(resume_record) if resume_record else None,
+                   m5_retain_trial_artifacts=retain_details,
                    m5_method=method, m5_session=str(session))
         cfg['screen'].update(seed=plan['seed'], init_state_index=0)
         if method != 'm4_final' and plan.get('rtc_infeasible_policy') == 'end_episode':
@@ -160,11 +238,13 @@ def worker(session, method, directory, resume_record=None, task_index=None):
         if marker == last_progress:
             return
         last_progress=marker
-        compact = [{k:r.get(k) for k in ('suite','task_id','initial_state_index','view',
+        compact = [dict(r) if r.keys() in COMPACT_SCHEMAS else
+                   {k:r.get(k) for k in ('suite','task_id','initial_state_index','view',
                    'outcome','steps','wall_seconds','run','total_energy_j','energy_scope',
                    'task_plus_inference_energy_j',
-                   'energy_status','power_coverage_fraction',
-                   'underflow_steps','requests','refresh_intervals')} for r in rows]
+                   'energy_status','power_coverage_fraction','mean_power_w',
+                   'underflow_steps','supply_interruptions','requests',
+                   'refresh_intervals','artifact_mode')} for r in rows]
         progress = dict(status=value['status'], method=method, seed=plan['seed'],
                         completed=count, total=plan['episodes_per_method'],
                         successes=sum(r['outcome']=='success' for r in rows),
@@ -226,6 +306,10 @@ def paired_worker(session):
     from perceptbudget import shared_visual_context
     session=Path(session)
     plan=json.loads((session/'plan.json').read_text())
+    retain_details=plan.get('retain_trial_artifacts',True)
+    if not retain_details:
+        for method in plan['methods']:
+            reconcile_summary_trials(session/method,plan,method)
     original_load=base._load_and_check_model
     original_frontend=shared_visual_context.wrist_frontend
     models={}
@@ -262,9 +346,16 @@ def paired_worker(session):
                        block_index=index,total_blocks=len(block_schedule(plan)),
                        full_model_loads=int('full' in models))
             (session/'worker_state.json').write_text(json.dumps(state)+'\n')
-            parent=method_root/'parent_run.json'
-            previous=(Path(json.loads(parent.read_text())['run'])/'recording.json'
-                      if parent.exists() else None)
+            if retain_details:
+                parent=method_root/'parent_run.json'
+                previous=(Path(json.loads(parent.read_text())['run'])/'recording.json'
+                          if parent.exists() else None)
+            else:
+                from perceptbudget.experiment import _write_json_atomically
+                previous=method_root/'resume.json'
+                _write_json_atomically(previous,dict(episodes=rows,model_loads=0,
+                    previous_model_loads=(json.loads(progress.read_text()).get('model_loads',0)
+                                          if progress.exists() else 0)))
             attempts=list((method_root/'M4').glob('block-*'))
             directory=method_root/'M4'/f'block-{index:03d}-attempt-{len(attempts)+1:03d}'
             directory.mkdir(parents=True)
@@ -276,6 +367,8 @@ def paired_worker(session):
             code=worker(session,method,directory,previous,task_index)
             if code:
                 return code
+            if not retain_details:
+                (directory/'recording.json').unlink(missing_ok=True)
             print('M5_BLOCK_DONE='+json.dumps(dict(method=method,suite=suite,task_id=task,
                 completed=len(json.loads(progress.read_text())['rows']),
                 full_model_loads=1),ensure_ascii=False),flush=True)

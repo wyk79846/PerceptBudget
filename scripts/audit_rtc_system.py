@@ -1031,6 +1031,7 @@ def audit(run):
                                 response_seconds=report['response_seconds'],margin_seconds=t['margin_seconds'],
                                 minimum_steps=cfg['m3_feedback_minimum_steps'],actions=old['actions'],
                                 reference=reference,config=ec,policy=cfg['m3_feedback_policy'],
+                                fresh_plan_window_enabled=cfg.get('m3_fresh_plan_window_enabled',True),
                                 full_approach_steps=([r['target_step'] for r in d.get('ordinary_turn_review',[])
                                     if r.get('full_approach',{}).get('requires_full')]
                                     if cfg.get('m3_full_approach_delta') is not None else None))

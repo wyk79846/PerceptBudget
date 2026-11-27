@@ -72,7 +72,7 @@ def lengths_from_reference_profile(profile,*,task_id,suite,horizon):
 
 
 class SourceStepGraph:
-    def __init__(self,expert,noise,*,pool=None,stream=None,beta=5.):
+    def __init__(self,expert,noise,*,pool=None,stream=None,beta=5.,unguided_recovery=False):
         import torch
         if not math.isfinite(beta) or beta <= 0:
             raise ValueError('beta must be finite and positive')
@@ -110,17 +110,49 @@ class SourceStepGraph:
         with torch.cuda.graph(self.graph,pool=pool,stream=stream),torch.enable_grad():
             self.outputs=self._step()
         torch.cuda.synchronize()
+        self.unguided_graph = self.unguided_output = None
+        if unguided_recovery:
+            def unguided_step():
+                return self.x - self.expert.velocity(self.x, 0) / self.expert.num_steps
+
+            with torch.cuda.stream(stream), torch.no_grad():
+                for _ in range(2):
+                    unguided_step()
+            torch.cuda.synchronize()
+            self.unguided_graph = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(self.unguided_graph, pool=pool, stream=stream), torch.no_grad():
+                self.unguided_output = unguided_step()
+            torch.cuda.synchronize()
+
+    def replay_unguided(self, noise):
+        import torch
+        if self.unguided_graph is None:
+            raise RuntimeError('unguided recovery graph not prepared')
+        if noise.shape != self.x.shape:
+            raise ValueError('invalid source-step noise shape')
+        if tuple(x.data_ptr() for x in (self.expert.keys, self.expert.values, self.expert.prefix_mask)) != self.binding:
+            raise RuntimeError('source-step context replaced')
+        with torch.no_grad():
+            self.x.copy_(noise)
+            for k, timestamp in enumerate(self.times):
+                self.expert.times[0].copy_(timestamp)
+                if self.condition_cache is not None:
+                    self.condition_cache.select_step(k)
+                self.unguided_graph.replay()
+                self.x.copy_(self.unguided_output)
+        return self.x.detach()
 
     def release(self):
         # Caller synchronizes before eviction; destroy native graph executables
         # before dropping the tensors whose addresses they capture.
-        for name in ('full_graph','graph'):
+        for name in ('unguided_graph','full_graph','graph'):
             graph=getattr(self,name,None)
             if graph is not None:
                 graph.reset()
                 setattr(self,name,None)
         self.outputs=None
         self.full_outputs=None
+        self.unguided_output=None
         self.context=None
         self.expert=None
         self.condition_cache=None
@@ -272,7 +304,7 @@ class SourceStepBank:
     Only setup may build graphs. No runtime padding, recapture or LRU eviction.
     Returned buffers must be consumed before any other graph is replayed.
     """
-    def __init__(self,expert,lengths,noise,*,progress=None,beta=5.,max_lengths=8,stream=None,resident=False,pool=None,verify=True,cache_limit=None):
+    def __init__(self,expert,lengths,noise,*,progress=None,beta=5.,max_lengths=8,stream=None,resident=False,pool=None,verify=True,cache_limit=None,unguided_recovery=False):
         import time
         import torch
         from perceptbudget.openpi_reference import sample_original_rtc
@@ -288,6 +320,7 @@ class SourceStepBank:
         self.active_lengths=set(lengths)
         self.fallback=expert
         self.verify=verify
+        self.unguided_recovery=unguided_recovery
         self.entries={}
         self.audits=[]
         # Only one exact-length graph may execute at a time. Keep one maximum
@@ -364,7 +397,8 @@ class SourceStepBank:
             bound.values[...,:count,:].copy_(expert.values[...,:count,:])
             if self.verify:
                 reference,reference_norms=sample_original_rtc(bound,noise,noise[5:].clone(),5,5,beta=beta,author_order=True)
-            graph=SourceStepGraph(bound,noise,pool=pool,stream=stream,beta=beta)
+            graph=SourceStepGraph(bound,noise,pool=pool,stream=stream,beta=beta,
+                unguided_recovery=self.unguided_recovery)
             raw_error=norm_error=passed=None
             if self.verify:
                 got,norms=graph.replay(noise,noise[5:].clone(),5,5)

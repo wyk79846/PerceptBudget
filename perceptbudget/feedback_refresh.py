@@ -4,18 +4,21 @@ import math
 
 def review_cues(events, *, prediction_id, origin, source_step, period,
                 response_seconds, margin_seconds, minimum_steps, actions,
-                reference, config, policy='overlap_pacing_v1', full_approach_steps=None):
+                reference, config, policy='overlap_pacing_v1', full_approach_steps=None,
+                fresh_plan_window_enabled=True):
     """Freeze one feedback window per chunk, anchored to its observation.
 
     Ordinary cues inside the first useful request time plus a complete Full
     budget are executed from the fresh plan. A gripper transition newly absent
     from an overlapping older forecast can still ask for earlier feedback.
+    Disabling this window retains prediction-consistency filtering and exceptions.
     Buffer/RTC admission is outside this cue filter and is never relaxed.
     """
     if policy not in ('overlap_pacing_v1','overlap_pacing_v2','overlap_pacing_v3'):
         raise ValueError('Unknown feedback policy')
     if (type(minimum_steps) is not int or minimum_steps<1 or period<=0
-            or response_seconds<=0 or margin_seconds<0):
+            or response_seconds<=0 or margin_seconds<0
+            or type(fresh_plan_window_enabled) is not bool):
         raise ValueError('Invalid feedback window')
     earliest=origin+minimum_steps
     end=earliest+math.ceil((response_seconds+margin_seconds)/period-1e-9)
@@ -56,7 +59,7 @@ def review_cues(events, *, prediction_id, origin, source_step, period,
         approach=kind=='turn' and full_approach_steps is not None and target in full_approach_steps
         reason=('approach_feedback' if approach else 'gripper_feedback' if keep_gripper else 'initial_slowdown_feedback' if first_contact
                 else 'consistent_forecast' if consistent else 'new_gripper_transition' if new_gripper
-                else 'fresh_plan_window' if target<end else 'new_feedback_deadline')
+                else 'fresh_plan_window' if fresh_plan_window_enabled and target<end else 'new_feedback_deadline')
         reviews.append(dict(kind=kind,prediction_id=prediction_id,target_step=target,
             reference_target_step=matched['target_step'] if matched else None,
             reference_covers_target=covered,direction_difference_degrees=angle,
@@ -66,4 +69,5 @@ def review_cues(events, *, prediction_id, origin, source_step, period,
         margin_seconds=margin_seconds,minimum_request_steps=minimum_steps,
         earliest_ordinary_request_step=earliest,fresh_plan_end_step=end,
         reference_prediction_id=reference['prediction_id'] if reference else None,events=reviews,
+        **({'fresh_plan_window_enabled':False} if not fresh_plan_window_enabled else {}),
         **({'full_approach_steps':list(full_approach_steps)} if full_approach_steps is not None else {}))

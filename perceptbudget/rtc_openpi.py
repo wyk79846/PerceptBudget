@@ -34,8 +34,9 @@ class OriginalOpenPiRTCAdapter:
             from perceptbudget.safe_runtime import SafeFailureMonitor
             self._safe_monitor = SafeFailureMonitor(self.expert, torch, config['safe_failure_probe'])
 
-    def prepare_step_bank(self,lengths,*,progress=None):
+    def prepare_step_bank(self,lengths,*,progress=None,prepare_recovery=True):
         from perceptbudget.rtc_source_step_graph import SourceStepBank
+        from perceptbudget.visual_monitor import stop_response
         torch=self.torch
         noise=torch.randn(self.horizon,32,device='cuda',dtype=torch.float32)
         import json
@@ -57,6 +58,13 @@ class OriginalOpenPiRTCAdapter:
             or self.config.get('m4_resident_prefix_graphs',False)
             or (self.config.get('m4_acceptance_group')=='m3' and self.config.get('experimental_setup_reuse',False)))
         bank=getattr(self,'_resident_step_bank',None) if resident else None
+        unguided_recovery = (prepare_recovery and stop_response(self.config)
+            and self.config.get('visual_monitor', {}).get('kind') == 'cnn_occupancy'
+            and self.config.get('rtc_unguided_recovery_graph', True)
+            and self._safe_monitor is None)
+        if bank is not None and bank.unguided_recovery != unguided_recovery:
+            bank.release()
+            bank = None
         if bank is not None:
             bank.prepare_resident(lengths,noise,beta=self.beta,progress=report)
             self.step_bank=bank
@@ -70,13 +78,14 @@ class OriginalOpenPiRTCAdapter:
             self.step_bank=SourceStepBank(self.expert,lengths,noise,beta=self.beta,
                 stream=self._step_bank_stream,
                 max_lengths=17 if self.config.get('source_prefix_coverage_rule')=='h50_state8_tokenizer_bounds_v1' else 8,
-                progress=report,**options)
+                progress=report,unguided_recovery=unguided_recovery,**options)
             if resident:self._resident_step_bank=self.step_bank
         return dict(passed=True if self.config.get('m4_validate_setup',True) else None,
             prepared=True,validation_performed=self.config.get('m4_validate_setup',True),backend='source_order_step_graph',
             prepare_seconds=time.monotonic()-started,lengths=sorted(set(lengths)),
             cached_lengths=list(self.step_bank.entries),cache_limit=getattr(self.step_bank,'cache_limit',None),
             storage=getattr(self.step_bank,'storage_record',None),
+            unguided_recovery=unguided_recovery,
             packed_conditioning=conditioning,
             audits=[a for a in self.step_bank.audits if a['valid'] in lengths],
             limitation='unprepared valid lengths use exact slow reference; no runtime capture')
@@ -182,7 +191,13 @@ class OriginalOpenPiRTCAdapter:
         clean_trace=[] if self.config.get('m3_dvac_enabled') and previous is not None else None
         if self._safe_monitor is not None:
             self._safe_monitor.begin_request()
-        if step_graph is not None and previous is not None:
+        unguided_recovery = (previous is None and step_graph is not None
+            and step_graph.unguided_graph is not None
+            and request.get('rtc_guidance', {}).get('visual_stop_replan')
+            and self.config.get('rtc_unguided_recovery_graph', True))
+        if unguided_recovery:
+            raw, norms = step_graph.replay_unguided(noise), []
+        elif step_graph is not None and previous is not None:
             if clean_trace is None:
                 raw,correction_norms=step_graph.replay(noise,previous,delay,executed)
             else:
@@ -211,7 +226,8 @@ class OriginalOpenPiRTCAdapter:
         request['actions_raw'] = raw_actions.tolist()
         request.setdefault('rtc_guidance', {}).update(dict(
             delay_estimate_steps=delay, executed_steps=executed, guidance_enabled=previous is not None,
-            solver_backend=('original_source_step_graph' if step_graph is not None and previous is not None else
+            solver_backend=('original_source_step_graph_unguided' if unguided_recovery else
+                'original_source_step_graph' if step_graph is not None and previous is not None else
                 'original_openpi_cuda_graph' if use_graph and previous is not None else
                 'original_openpi_eager_unguided' if previous is None else 'original_openpi_eager_vjp'),
             expert_backend='original_openpi_source',

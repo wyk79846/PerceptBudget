@@ -11,7 +11,9 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from perceptbudget.device_clocks import ClockControl, PROFILES, MATRIX_PROFILES, cycle_trace, recovery_trace, runtime_trace
+from perceptbudget.device_clocks import (
+    ClockControl, PROFILES, MATRIX_PROFILES, NX_15W_PROFILES, cycle_trace, recovery_trace, runtime_trace,
+)
 
 STATE = Path('/run/perceptbudget-clocks')
 
@@ -40,11 +42,19 @@ def main():
     runtime3 = sub.add_parser('runtime3', help='Opt-in HIGH/MID/IDLE/STOP three-state protocol')
     runtime3.add_argument('--seconds',type=int,default=120,choices=range(1,601))
     runtime3.set_defaults(profile='baseline')
+    runtime15 = sub.add_parser('runtime3-15w', help='Bounded three-state protocol in NX 15W mode')
+    runtime15.add_argument('--seconds', type=int, default=120, choices=range(1,601))
+    runtime15.set_defaults(profile='baseline')
     sub.add_parser('restore')
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.error('Run this tool with sudo; never run the model as root')
-    if args.command=='runtime3':
+    three_state = args.command in ('runtime3', 'runtime3-15w')
+    online = args.command == 'runtime' or three_state
+    nx_15w = args.command == 'runtime3-15w'
+    if nx_15w:
+        PROFILES.update(NX_15W_PROFILES)
+    elif three_state:
         PROFILES['deep_idle']=(306000000,2133000000,1497600)
     os.umask(0o077)
     STATE.mkdir(mode=0o700, exist_ok=True)
@@ -67,14 +77,15 @@ def main():
             raise RuntimeError('Unrestored snapshot exists; run restore first')
         mode = subprocess.run(['/usr/sbin/nvpmodel', '-q'], capture_output=True,
                               text=True, check=True, timeout=10).stdout.strip().splitlines()
-        if len(mode) < 2 or mode[-1].strip() != '4' or '40W' not in mode[0]:
-            raise RuntimeError('Expected fixed 40W mode4; refusing clock changes')
+        expected_mode, expected_watts = ('2', '15W') if nx_15w else ('4', '40W')
+        if len(mode) < 2 or mode[-1].strip() != expected_mode or expected_watts not in mode[0]:
+            raise RuntimeError(f'Expected fixed {expected_watts} mode {expected_mode}; refusing clock changes')
         control.validate(args.profile)
         if args.command in ('cycles', 'recovery', 'paired-idle'):
             control.validate('baseline')
-        if args.command in ('runtime','runtime3'):
+        if online:
             control.validate('gpu_emc')
-        if args.command=='runtime3':
+        if three_state:
             control.validate('deep_idle')
         if args.command == 'paired-idle':
             args.serve_profile = 'baseline'
@@ -90,13 +101,14 @@ def main():
         for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             signal.signal(sig, interrupted)
         try:
-            if args.command in ('runtime','runtime3'):
-                if args.command=='runtime3':control.apply=control.apply_changed
+            if online:
+                control.prepare_runtime()
+                if three_state:control.apply=control.apply_changed
                 control.apply('baseline')
                 print(json.dumps(dict(status='READY',monotonic=time.monotonic(),profile='baseline',
                     settings=control.snapshot(),actual=control.actual(),lease_seconds=args.seconds)),flush=True)
                 runtime_trace(control,lambda e:print(json.dumps(e),flush=True),sys.stdin.fileno(),seconds=args.seconds,
-                    tokens={b'HIGH':'baseline',b'MID':'gpu_emc',b'IDLE':'deep_idle'} if args.command=='runtime3' else None)
+                    tokens={b'HIGH':'baseline',b'MID':'gpu_emc',b'IDLE':'deep_idle'} if three_state else None)
                 return
             if args.command in ('cycles', 'recovery', 'paired-idle'):
                 control.apply(args.serve_profile if args.command in ('recovery', 'paired-idle') else 'baseline')

@@ -51,11 +51,13 @@ class GripOccupancyMonitor:
         self.temporal=False;self.previous_rgb=None;self.previous_width=None
         if predictor is None:
             saved=torch.load(checkpoint,map_location='cpu',weights_only=True)
-            self.temporal=saved.get('architecture')=='TemporalGripCNN'
+            self.temporal=saved.get('architecture') in ('TemporalGripCNN','SmallTemporalGripCNN','MediumTemporalGripCNN')
             with torch.random.fork_rng(devices=[]):
                 if self.temporal:
-                    from perceptbudget.grip_temporal import TemporalGripCNN
-                    self.model=TemporalGripCNN().eval()
+                    from perceptbudget.grip_temporal import TemporalGripCNN,SmallTemporalGripCNN,MediumTemporalGripCNN
+                    model_type={'TemporalGripCNN':TemporalGripCNN,'SmallTemporalGripCNN':SmallTemporalGripCNN,
+                                'MediumTemporalGripCNN':MediumTemporalGripCNN}[saved['architecture']]
+                    self.model=model_type().eval()
                 else:self.model=GripOccupancyCNN(pool_grid=saved.get('pool_grid',2)).eval()
             self.model.load_state_dict(saved['state_dict'])
             self.confidence=saved['confidence']

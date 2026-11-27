@@ -92,9 +92,10 @@ class FreshViewRTCAdapter(OriginalOpenPiRTCAdapter):
         cached=getattr(self,'_dual_resident_banks',(None,None))
         self._dual_bank_preparing=True
         try:
-            for family,bank in zip((full,wrist),cached):
+            for prepare_recovery,family,bank in zip((True,False),(full,wrist),cached):
                 self._resident_step_bank=bank
-                reports.append(super().prepare_step_bank(family, progress=progress))
+                reports.append(super().prepare_step_bank(family, progress=progress,
+                    prepare_recovery=prepare_recovery))
                 banks.append(self.step_bank)
         finally:
             self._dual_bank_preparing=False
