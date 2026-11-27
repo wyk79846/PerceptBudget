@@ -18,6 +18,8 @@ PerceptBudget 面向机器人端侧的视觉—语言—动作模型推理，通
 
 ## 双设备闭环评测（2026-11-27 汇总）
 
+**RelayRT 重构采用 Orin NX 的 M4 冻结版作为行为基准。** 该版本在 seed 8 完成 1,846 / 2,000 回合（92.30%）。[冻结源码与配置](https://github.com/wyk79846/PerceptBudget/tree/bad61955056baf6f5b589004e42ef85b83b016b4) · [原始评测计划及结算](https://github.com/wyk79846/PerceptBudget/tree/bad61955056baf6f5b589004e42ef85b83b016b4/docs/metrics/nx_seed8)
+
 在 Jetson Orin NX 和 AGX Orin 上分别运行冻结评测版 M4，以同机固定异步 q10（每 10 个控制步刷新一次）为基线。两台设备各评测 LIBERO 四个任务集，共 40 个任务，每个任务使用 50 个官方初态，固定 seed 8。机器人动作在仿真中执行，能量在对应的 Jetson 模块上实测。
 
 | 设备 | M4 成功数 / 回合 | q10 成功数 / 回合 | M4 相对 q10 的成功率差 | 每成功一次的能量降低 |
