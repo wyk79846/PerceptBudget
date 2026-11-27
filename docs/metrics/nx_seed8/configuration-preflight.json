@@ -1,0 +1,149 @@
+{
+  "tasks": [
+    [
+      "libero_10",
+      0
+    ],
+    [
+      "libero_10",
+      9
+    ]
+  ],
+  "reused_episodes": 0,
+  "group": "m3",
+  "model_loads": 1,
+  "Full": true,
+  "Fast": "pool2_agent_with_state",
+  "eta_ms": 25,
+  "H": 50,
+  "N": 5,
+  "cover_close_slowdown": false,
+  "fixed_q": null,
+  "request_only_images": true,
+  "request_capture_pair": false,
+  "ordinary_fast_positions": true,
+  "full_per_fast": 1,
+  "fast_cadence_pair": false,
+  "fast_alternate": false,
+  "fast_stable": false,
+  "fast_critical": true,
+  "external_token_selector": "divprune",
+  "fast_state_dimensions": 8,
+  "all_tasks": true,
+  "reuse_prefix_graphs": true,
+  "evaluation_calibration": "disabled; stored costs, then actual control/inference history",
+  "setup_validation": false,
+  "simplified_refresh": true,
+  "phase_coverage_memory": null,
+  "event_identity": null,
+  "ordinary_turn_policy": "context_v1",
+  "full_approach_delta": null,
+  "max_refresh_interval": 50,
+  "feedback_policy": null,
+  "feedback_minimum_steps": 20,
+  "prediction_consistency_enabled": true,
+  "core_refresh_policy": "core_four_plus_turn_consistency_v1",
+  "core_refresh_window_steps": 20,
+  "ordinary_point_dedup": false,
+  "phase_refresh_effective": false,
+  "phase_wait_effective": false,
+  "supplemental_action_signals_enabled": true,
+  "action_signal_settings": {
+    "version": "paired_action_signals_v3",
+    "thresholds": {
+      "translation_change": 0.2574498897650787,
+      "rotation_change": 0.03558379266454035,
+      "translation_disagreement": 0.7609199197775741,
+      "rotation_disagreement": 0.07668477027996262
+    },
+    "minimum_request_steps": 20,
+    "minimum_mean_steps": 22,
+    "threshold_quantile": 0.9,
+    "source_index": "/home/wyk/workspace/任务产出/perceptbudget/M4/20261107T133827.733437Z-critical-high-mixed-expansion3-seeds/results.json",
+    "calibration": "All available matching M4 episodes, pooled without success/task/seed labels; no parameter search",
+    "aggregation": "Both changes and disagreements: per two-step window, same absolute steps",
+    "consumed_prefix": "excluded offline and online; handoff history never supplies new-cue changes",
+    "refresh_budget_enabled": false,
+    "experimental_change": "M4 correction: disable legacy joint/lift-triggered re-observation and intermediate pre-event refresh. Keep normal action-event cues, aligned prediction changes and CNN stop-and-replan.",
+    "critical_freshness_max_age_steps": null,
+    "release": "m4_cnn_feedback_corrected_20261112",
+    "gripper_lift_feedback": false,
+    "post_close_feedback": false,
+    "skip_covered_candidates": true
+  },
+  "compute_profiles": [
+    "baseline",
+    "gpu_emc"
+  ],
+  "policies": 1,
+  "three_frequency": true,
+  "full_energy": false,
+  "idle_min_ms": 50.0,
+  "idle_pair_ms": null,
+  "start_floor_ms": 25,
+  "full_frequency_pair": false,
+  "lean_continue": true,
+  "continue_overhead_pair": false,
+  "ordinary_fast": true,
+  "ordinary_fast_pair": false,
+  "episodes": 2,
+  "common_low_tail_seconds": null,
+  "low_full": true,
+  "low_full_policy": "shared_deadline_v4",
+  "phase_refresh": false,
+  "first_refresh_step": null,
+  "critical_wait_phases": false,
+  "critical_wait": true,
+  "key_phase_response_policy": null,
+  "fast_key_phases": false,
+  "fast_selective416": false,
+  "fast_reserve_full": false,
+  "full_only": false,
+  "m3_fast_selection": false,
+  "perception_policy": null,
+  "source": "original M3 D_joint DeadlineRuntime, Full-high/low-Continue, explicit replay margin",
+  "cnn_parameters": 302018,
+  "nx_cnn_emergency_samples": 472,
+  "nx_cnn_emergency_p95_ms": 789.6915720775723,
+  "nx_initial_full_commit_allowance_ms": 50,
+  "nx_recovery_calibration_samples": 12,
+  "nx_profiles": {
+    "baseline": [
+      1173000000,
+      3199000000,
+      1497600
+    ],
+    "gpu_emc": [
+      816000000,
+      2133000000,
+      1497600
+    ],
+    "deep_idle": [
+      306000000,
+      2133000000,
+      1497600
+    ]
+  },
+  "nx_transitions_seconds": {
+    "medium_seconds": 0.0031309276819229126,
+    "high_seconds": 0.01849075872451067,
+    "high_to_medium_seconds": 0.017110050655901432
+  },
+  "model_loaded": false,
+  "cuda_initialized": false,
+  "flashrt": "/home/wyk/workspace/FlashRT-upstream/flash_rt/__init__.py",
+  "mujoco_version": "3.2.7",
+  "environment_cache_tasks": 40,
+  "release_directory": "/home/wyk/workspace/PerceptBudget-NX/releases/m4-r4-nx-window20-no-ordinary-point",
+  "algorithm_source": "m4-r4-agx-window20-no-ordinary-point-20261118t054021z",
+  "same_as_agx_assets": {
+    "grip_model_medium302k.pt": "9d8e66138aeb31db444a72e6f352a2bcc34f4183c78c5a39acf21420330261ab",
+    "action_signals_long_revision.json": "8fc9def69b9d23ada9b09a478c1105d8c6f3bc544688181c7650d8b41d44aa8d"
+  },
+  "nx_patches": [
+    "perceptbudget/closed_loop.py",
+    "perceptbudget/m4_acceptance.py",
+    "scripts/run_m4.py",
+    "scripts/run_m4_final.py"
+  ]
+}

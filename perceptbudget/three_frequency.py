@@ -11,10 +11,20 @@ from perceptbudget.m3_low_full import LowFullRuntime
 
 def enable_profiles():
     from perceptbudget.device_clocks import PROFILES
+    from perceptbudget import agx_costs
+    device=agx_costs.explicit_device_config()
+    if device is not None:
+        from perceptbudget.device_config import profile_tuples
+        PROFILES['deep_idle']=profile_tuples(device)['deep_idle']
+        return
     PROFILES['deep_idle']=(306000000,2133000000,1497600)
 
 
 def transition_costs(output_root):
+    from perceptbudget import agx_costs
+    device=agx_costs.explicit_device_config()
+    if device is not None:
+        return agx_costs.three_frequency_transitions(agx_costs.load_runtime_costs(device))
     root=Path(output_root)/'M4'
     medium=root/'20261102T122709.206402Z-gpu-clock-switch-6a72818c/summary.json'
     high=root/'20261102T121105.707481Z-continue-lower-combos-a777f723/preflight.json'
@@ -171,6 +181,13 @@ class ThreeFullRuntime(LowFullRuntime):
         self.safe_pending=None
         self.visual_response_enabled=config.get('visual_monitor',{}).get('mode')=='refresh'
         self.visual_pending=None
+        self.cnn_emergency_budget=None
+        if config.get('m3_cnn_emergency_calibration'):
+            from perceptbudget.cnn_emergency_budget import EmergencyServiceBudget
+            if not self.recovery_budget or config.get('visual_monitor',{}).get('response')!='stop_and_replan':
+                raise ValueError('Independent CNN budget requires the stop-and-replan HIGH path')
+            self.cnn_emergency_budget=EmergencyServiceBudget(config['m3_cnn_emergency_calibration'],
+                probability=self.settings['service_quantile'])
 
     def start_clocks(self,directory):
         self.action_signal_directory=Path(directory)
@@ -424,15 +441,23 @@ class ThreeFullRuntime(LowFullRuntime):
     def committed(self,request,commit):
         # Fast may change future action events, but cannot shorten Full budgets.
         fast=request.get('m3_fast_choice',{}).get('mode')=='Fast'
-        if fast:
+        emergency=bool(getattr(self,'cnn_emergency_budget',None) and request.get('rtc_guidance',{}).get('visual_stop_replan'))
+        if fast or emergency:
             samples={k:list(v) for k,v in self.times.samples.items()}
             recovery=list(self.times.recovery_samples)
             low={k:list(v) for k,v in self.low_histories.items()}
         super().committed(request,commit)
-        if fast:
+        if fast or emergency:
             for k,v in samples.items():self.times.samples[k].clear();self.times.samples[k].extend(v)
             self.times.recovery_samples.clear();self.times.recovery_samples.extend(recovery)
             for k,v in low.items():self.low_histories[k].clear();self.low_histories[k].extend(v)
+        if emergency:
+            timing=request['m3_timing'];proof=timing['cnn_emergency_service_budget']
+            if fast or request.get('m4_compute_profile')!='baseline' or request['rtc_guidance'].get('guidance_enabled') is not False:
+                raise RuntimeError('Emergency observations require unguided HIGH Full')
+            self.cnn_emergency_budget.observe(proof['entry_profile'],timing['actual_service_seconds'])
+            timing['cnn_emergency_observation']=dict(entry_profile=proof['entry_profile'],
+                actual_service_seconds=timing['actual_service_seconds'],ordinary_learning_excluded=True)
         self.ordinary_previous=request.get('m3_fast_choice',{}).get('mode','Full')
         self.ordinary_full_streak=(0 if fast else 1 if request['prediction_id']==0 else self.ordinary_full_streak+1)
         self.last_ready=request.get('ready_monotonic',commit['commit_monotonic'])
@@ -453,7 +478,10 @@ class ThreeFullRuntime(LowFullRuntime):
         self.recovery_target=None
         now=time.monotonic()
         period=decision['estimated_control_period_seconds']
-        service=self._high_service_budget(self.clocks.profile,period)
+        emergency_budget=getattr(self,'cnn_emergency_budget',None)
+        emergency_proof=emergency_budget.review(self.clocks.profile) if emergency_budget else None
+        service=(emergency_proof['service_seconds'] if emergency_proof else
+            self._high_service_budget(self.clocks.profile,period))
         selected=dict(profile='baseline',mode='Full',service_seconds=service,
             latest_start=now,history='hot' if self.clocks.profile=='baseline' else 'recovery')
         d=dict(decision,visual_refresh=dict(self.visual_pending),
@@ -467,6 +495,7 @@ class ThreeFullRuntime(LowFullRuntime):
             three_frequency_formula=dict(policy='visual_alarm_full_high',selected=selected,
                 candidates=[selected],reason='visual_monitor',energy_used_for_selection=False),
             low_full_formula=dict(policy='visual_alarm_full_high',selected=selected))
+        if emergency_proof:d['cnn_emergency_service_budget']=emergency_proof
         for key in ('fast_start_budget','continue_recovery_budget','critical_high_prepare_anchor',
                     'energy_prepare_anchor','start_point_rounding','m3_fast_formula'):
             d.pop(key,None)

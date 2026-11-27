@@ -137,19 +137,47 @@ def recording_session(config, settings, directory, cleanup_gate):
             m3_request_timeout_seconds=settings['formal']['request_timeout_seconds'])
         _write_json_atomically(Path(directory)/'comparison_plan.json',settings)
     if settings.get('mode','record_only') in ('deadline_high','deadline_dvfs'):
-        times = FullServiceTimes.from_m2_summary(settings['timing']['source_summary'],
-            probability=settings['timing']['service_quantile'])
-        recovery_source=settings['timing'].get('recovery_calibration_source')
-        if settings['mode']=='deadline_dvfs' and recovery_source:
-            source=Path(recovery_source)
-            calibrated=json.loads(source.read_text())
-            if calibrated.get('status')!='completed' or not calibrated.get('samples_seconds'):
-                raise ValueError('Require completed measured recovery calibration')
-            for seconds in calibrated['samples_seconds']:
-                times.observe('recovery',seconds)
-            cfg['m3_recovery_calibration']=dict(source=str(source),
-                sha256=hashlib.sha256(source.read_bytes()).hexdigest(),samples=len(times.recovery_samples),
-                initial_estimate_seconds=times.estimate('recovery'))
+        from perceptbudget import agx_costs
+        device=agx_costs.explicit_device_config()
+        if device is not None:
+            # Explicit AGX runs initialise from the measured first-service
+            # trials; the NX M2 summary and recovery calibration files are
+            # neither required nor read.
+            costs=agx_costs.load_runtime_costs(device)
+            period=cfg.get('rtc_initial_control_period_seconds', .05)
+            times=agx_costs.initial_service_times(costs,
+                probability=settings['timing']['service_quantile'],
+                control_period_seconds=period)
+            cfg['m3_recovery_calibration']=dict(source=costs['_source'],
+                sha256=costs['_sha256'],samples=len(times.recovery_samples),
+                initial_estimate_seconds=times.estimate('recovery'),
+                ready_to_commit_allowance_seconds=period,
+                scope='AGX first-service baseline Full trials: histories use the measured '
+                      'service_seconds without the frequency change; recovery uses the '
+                      'measured entry_to_ready_seconds; both initial priors add one '
+                      'control period for output ready to control commit')
+        else:
+            times = FullServiceTimes.from_m2_summary(settings['timing']['source_summary'],
+                probability=settings['timing']['service_quantile'])
+            allowance = cfg.get('m3_nx_initial_full_commit_allowance_seconds', 0.0)
+            if allowance:
+                # Static NX M2 completes at output readiness. Convert only
+                # those priors; the NX M3 recovery archive already ends at commit.
+                times = FullServiceTimes(
+                    {name: [value + allowance for value in samples]
+                     for name, samples in times.samples.items()},
+                    probability=times.probability)
+            recovery_source=settings['timing'].get('recovery_calibration_source')
+            if settings['mode']=='deadline_dvfs' and recovery_source:
+                source=Path(recovery_source)
+                calibrated=json.loads(source.read_text())
+                if calibrated.get('status')!='completed' or not calibrated.get('samples_seconds'):
+                    raise ValueError('Require completed measured recovery calibration')
+                for seconds in calibrated['samples_seconds']:
+                    times.observe('recovery',seconds)
+                cfg['m3_recovery_calibration']=dict(source=str(source),
+                    sha256=hashlib.sha256(source.read_bytes()).hexdigest(),samples=len(times.recovery_samples),
+                    initial_estimate_seconds=times.estimate('recovery'))
         cfg.update(m3_scheduler_mode=settings['mode'], m3_timing=settings['timing'],
                    m3_service_samples={k:list(v) for k,v in times.samples.items()},
                    m3_recovery_samples=list(times.recovery_samples))
@@ -171,6 +199,8 @@ def recording_session(config, settings, directory, cleanup_gate):
     with environment_context(directory, preflight_tasks, config) as cache:
         record = resident_quality(cfg, directory, 'full', cleanup_gate=cleanup_gate,
                                   task_plan=[tuple(t) for t in settings['calibration_tasks']], record_only=True)
+    if cfg.get('m5_initial_state_indices') is not None and not cfg.get('m5_retain_trial_artifacts', True):
+        return dict(status=record['status'], episodes=record['episodes'])
     reports = [json.loads(Path(e['action_events']).read_text()) for e in record['episodes']]
     result = summarize(directory, reports, model_loads=record['model_loads'],
                        suffix_loads=record['suffix_loads'], episodes=record['episodes'])
@@ -209,7 +239,14 @@ class DeadlineRuntime:
         self.settings = config['m3_timing']
         self.fast_selection=bool(config.get('m3_fast_enabled'))
         self.refresh_interval=config.get('m3_max_refresh_interval')
-        allowed_intervals=(20,30,50) if config.get('m3_ordinary_turn_policy')=='context_v1' else (30,)
+        self.core_refresh_policy=config.get('m3_core_refresh_policy')
+        self.core_refresh_window_steps=config.get('m3_core_refresh_window_steps',10)
+        self.ordinary_point_dedup = (
+            config.get('m3_core_refresh_ordinary_point_dedup',True) if self.core_refresh_policy else True)
+        if self.core_refresh_policy:
+            from perceptbudget.core_refresh import validate
+            validate(config)
+        allowed_intervals=(20,30,50) if config.get('m3_ordinary_turn_policy')=='context_v1' or self.core_refresh_policy else (30,)
         if self.refresh_interval is not None and (type(self.refresh_interval) is not int or self.refresh_interval not in allowed_intervals or self.fast_selection):
             raise ValueError('Refresh interval experiment requires Full-only and a supported interval')
         self.phase_refresh=bool(config.get('m3_phase_refresh'))
@@ -274,7 +311,7 @@ class DeadlineRuntime:
         self.phase_event_source=config.get('m3_phase_event_source')
         if self.phase_event_source not in (None,'remaining_v1','remaining_v2'):
             raise ValueError('Unknown phase event source')
-        if self.phase_event_source and (self.critical_forecast_version!='remaining_v1' or not self.phase_refresh):
+        if self.phase_event_source and (self.critical_forecast_version!='remaining_v1' or not (self.phase_refresh or self.core_refresh_policy)):
             raise ValueError('Shared phase events require remaining_v1 and phase refresh')
         self.phase_coverage_memory=config.get('m3_phase_coverage_memory')
         if self.phase_coverage_memory not in (None,'all_active_v1'):
@@ -291,14 +328,17 @@ class DeadlineRuntime:
         if self.ordinary_turn_policy not in (None,'context_v1'):
             raise ValueError('Unknown ordinary turn policy')
         if self.ordinary_turn_policy and self.event_identity!='turn_direction_v1':
-            raise ValueError('Ordinary turns require directional event identity')
+            from perceptbudget.core_refresh import TURN_POLICY,TURN_CONSISTENCY_POLICY
+            if self.core_refresh_policy not in (TURN_POLICY,TURN_CONSISTENCY_POLICY):
+                raise ValueError('Ordinary turns require directional event identity or the explicit standalone core-turn experiment')
         self.feedback_policy=config.get('m3_feedback_policy')
         self.feedback_minimum=config.get('m3_feedback_minimum_steps',20)
+        self.prediction_consistency_enabled=bool(config.get('m3_prediction_consistency_enabled',True))
         self.full_approach_delta=config.get('m3_full_approach_delta')
         if self.full_approach_delta is not None and (self.ordinary_turn_policy!='context_v1'
                 or not math.isfinite(self.full_approach_delta) or not 0<self.full_approach_delta<1):
             raise ValueError('Full approach requires simplified turns and an increase between0 and1')
-        if self.feedback_policy not in (None,'overlap_pacing_v1','overlap_pacing_v2'):
+        if self.feedback_policy not in (None,'overlap_pacing_v1','overlap_pacing_v2','overlap_pacing_v3'):
             raise ValueError('Unknown feedback refresh policy')
         if self.feedback_policy and (self.ordinary_turn_policy!='context_v1'
                 or type(self.feedback_minimum) is not int or not 1<=self.feedback_minimum<self.horizon):
@@ -317,7 +357,7 @@ class DeadlineRuntime:
         if self.action_signal_settings is not None:
             from perceptbudget.action_signal_experiment import validate
             validate(self.action_signal_settings)
-            if self.feedback_policy!='overlap_pacing_v2':
+            if self.feedback_policy not in ('overlap_pacing_v2','overlap_pacing_v3') and not self.core_refresh_policy:
                 raise ValueError('Budgeted action signals require the existing energy-refresh path')
         self.ignore_turn = bool(config.get('m3_ignore_turn',False))
         self.merge_gap=config.get('m3_merge_slowdown_steps')
@@ -364,6 +404,9 @@ class DeadlineRuntime:
         self.chunks[pid] = dict(origin=origin, observation=request['observation_monotonic'],
             previous_prediction_id=previous,
             context_mode=request.get('m3_fast_choice',{}).get('mode','Full'))
+        if self.core_refresh_policy:
+            self.chunks[pid]['phase_actions']=request['actions']
+            self.chunks[pid]['refresh_phases']=[]
         if self.phase_refresh:
             from perceptbudget.key_phases import absolute_intervals
             if getattr(self,'phase_event_source',None):
@@ -410,7 +453,7 @@ class DeadlineRuntime:
             if self.event_coverage_mode=='event_only':
                 # Frozen pre-optimization policy, retained only for paired tests.
                 if (timing['reason']=='action_event' and (not timing['arrival_lateness_seconds']
-                        or self.feedback_policy=='overlap_pacing_v2')
+                        or self.feedback_policy in ('overlap_pacing_v2','overlap_pacing_v3') or self.core_refresh_policy)
                         and commit['commit_step'] <= timing['critical_step']):
                     self.covered_events.extend(dict(kind=kind,target_step=timing['critical_step'])
                         for kind in timing['candidate_event_kinds'])
@@ -482,8 +525,10 @@ class DeadlineRuntime:
         tolerance = self.events_config.match_steps
         self.covered_events = [e for e in self.covered_events if e['target_step']+tolerance>=step]
         visible = [e for e in self.events if step <= e['target_step'] < end]
-        candidates = [e for e in visible if not any(c['kind']==e['kind'] and
-                      abs(c['target_step']-e['target_step'])<=tolerance for c in self.covered_events)]
+        candidates = list(visible)
+        if self.ordinary_point_dedup:
+            candidates = [e for e in visible if not any(c['kind']==e['kind'] and
+                          abs(c['target_step']-e['target_step'])<=tolerance for c in self.covered_events)]
         phase_suppressed=[];identity_reviews=[];coverages=[]
         if self.phase_refresh:
             from perceptbudget.critical_wait import covered_by_phase
@@ -513,6 +558,39 @@ class DeadlineRuntime:
             ordinary_suppressed=[dict(e) for e in candidates if e['kind']=='turn'
                 and e['target_step'] in ordinary and (e['prediction_id'],e['target_step']) not in restored]
             candidates=[e for e in candidates if e not in ordinary_suppressed]
+        core_suppressed=[]
+        if self.core_refresh_policy and current is not None:
+            from perceptbudget.core_refresh import review
+            if 'core_refresh_review' not in current:
+                response=self.times.estimate('recovery')
+                if hasattr(self,'low_histories'):
+                    medium=max(percentile(v,self.settings['service_quantile']) for v in self.low_histories.values())
+                    response=max(response,medium+period+getattr(self,'transitions',{}).get('medium_seconds',0.))
+                current['core_refresh_review']=review(forecast_proof['result']['events'],
+                    prediction_id=item[1],origin=current['origin'],source_step=forecast_proof['source_step'],
+                    period=forecast_proof['source_period_seconds'],response_seconds=response,
+                    margin_seconds=self.margin.seconds,policy=self.core_refresh_policy,
+                    window_steps=self.core_refresh_window_steps,
+                    ordinary_point_dedup=self.ordinary_point_dedup)
+            ignored={(e['kind'],e['target_step']) for e in current['core_refresh_review']['events'] if e['suppress']}
+            core_suppressed=[dict(e) for e in candidates if (e['kind'],e['target_step']) in ignored]
+            candidates=[e for e in candidates if e not in core_suppressed]
+        consistency_suppressed=[]
+        from perceptbudget.core_refresh import TURN_CONSISTENCY_POLICY
+        if self.core_refresh_policy==TURN_CONSISTENCY_POLICY and current is not None:
+            if 'forecast_consistency_review' not in current:
+                from perceptbudget.feedback_refresh import review_prediction_consistency
+                reference_id=current['previous_prediction_id'];reference=self.chunks.get(reference_id)
+                proof=reference.get('critical_forecast') if reference else None
+                reference=(dict(prediction_id=reference_id,origin=reference['origin'],
+                    actions=reference['phase_actions'],events=proof['result']['events']) if proof else None)
+                current['forecast_consistency_review']=review_prediction_consistency(
+                    forecast_proof['result']['events'],prediction_id=item[1],origin=current['origin'],
+                    source_step=forecast_proof['source_step'],actions=current['phase_actions'],
+                    reference=reference,config=self.events_config)
+            ignored={(e['kind'],e['target_step']) for e in current['forecast_consistency_review']['events'] if e['suppress']}
+            consistency_suppressed=[dict(e) for e in candidates if (e['kind'],e['target_step']) in ignored]
+            candidates=[e for e in candidates if e not in consistency_suppressed]
         feedback_suppressed=[]
         if self.feedback_policy and current is not None:
             if 'feedback_review' not in current:
@@ -531,6 +609,7 @@ class DeadlineRuntime:
                     period=forecast_proof['source_period_seconds'],response_seconds=response,
                     margin_seconds=self.margin.seconds,minimum_steps=self.feedback_minimum,
                     actions=current['phase_actions'],reference=reference,config=self.events_config,policy=self.feedback_policy,
+                    prediction_consistency_enabled=self.prediction_consistency_enabled,
                     full_approach_steps=([r['target_step'] for r in current['ordinary_turn_review']
                         if r.get('full_approach',{}).get('requires_full')] if self.full_approach_delta is not None else None))
             ignored={(e['kind'],e['target_step']) for e in current['feedback_review']['events'] if e['suppress']}
@@ -544,12 +623,13 @@ class DeadlineRuntime:
                 old=self.chunks.get(current['previous_prediction_id'])
                 reference=(dict(origin=old['origin'],actions=old['phase_actions']) if old else None)
                 at=forecast_proof['source_step']
+                window_review=current['core_refresh_review' if self.core_refresh_policy else 'feedback_review']
                 signal_packet=prepare(actions=current['phase_actions'],origin=current['origin'],
                     source_step=at,history={r['step']:r['action'] for r in rows
                         if at-self.events_config.confirm_steps<=r['step']<at},
                     reference=reference,config=self.events_config,settings=self.action_signal_settings,
                     period=forecast_proof['source_period_seconds'],
-                    response_seconds=current['feedback_review']['response_seconds'],
+                    response_seconds=window_review['response_seconds'],
                     margin_seconds=self.margin.seconds,prediction_count=len(self.chunks),
                     covered_phases=coverages,covered_events=self.covered_events)
                 signal_packet['prediction_id']=item[1]
@@ -655,6 +735,11 @@ class DeadlineRuntime:
                     if r.get('full_approach',{}).get('requires_full')]
         if self.feedback_policy and current is not None:
             self.plan.update(feedback_review=current['feedback_review'],feedback_suppressed=feedback_suppressed)
+        if self.core_refresh_policy and current is not None:
+            self.plan.update(core_refresh_review=current['core_refresh_review'],core_refresh_suppressed=core_suppressed)
+        if self.core_refresh_policy==TURN_CONSISTENCY_POLICY and current is not None:
+            self.plan.update(forecast_consistency_review=current['forecast_consistency_review'],
+                forecast_consistency_suppressed=consistency_suppressed)
         if signal_packet is not None:
             self.plan['action_signal_review']=signal_packet['review']
             self.plan['action_signal_added']=any(e['kind']=='action_revision' for e in candidates)

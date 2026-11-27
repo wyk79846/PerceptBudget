@@ -7,6 +7,15 @@ ROOT=Path(__file__).resolve().parents[1]
 
 
 def helper_command(*args):
+    from perceptbudget.device_config import load_device_config
+    config = load_device_config()
+    if config is not None:
+        # Explicit AGX configuration: hand the absolute path to the sudo
+        # Python helper as a global option, so sudo need not preserve the
+        # environment. The installed root helper predates --device-config
+        # and is deliberately not used (or reinstalled) in this mode.
+        return ['sudo','-n','/usr/bin/python3',str(ROOT/'scripts/control_device_clocks.py'),
+                '--device-config',config['_source'],*args]
     if INSTALLED.is_file():
         st=INSTALLED.stat()
         if st.st_uid!=0 or st.st_mode&0o022 or INSTALLED.is_symlink():

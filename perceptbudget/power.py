@@ -1,8 +1,16 @@
-"""Read-only INA3221 VDD_IN power sampling and integration.
+"""Read-only INA3221 power sampling and integration.
 
-The reported rail is the module input (which can include CPU, GPU, memory, and
-other loads); it is not an estimate of GPU-only power. INA3221 hwmon voltage
-and current values are read in mV and mA and converted to mW.
+Without an explicit AGX device configuration the reported rail is the module
+input VDD_IN (which can include CPU, GPU, memory, and other loads); it is not
+an estimate of GPU-only power. INA3221 hwmon voltage and current values are
+read in mV and mA and converted to mW.
+
+When ``PERCEPTBUDGET_DEVICE_CONFIG`` selects the AGX Orin adaptation (see
+``perceptbudget.device_config``), ``PowerMonitor`` instead reports the sum of
+the three module rails VDD_GPU_SOC + VDD_CPU_CV + VIN_SYS_5V0 read by
+``perceptbudget.agx_power``; DDR VDDQ (inside VIN_SYS_5V0) and shunt-voltage
+sums are deliberately excluded. A missing, duplicated or unreadable rail is
+recorded as a missing sample, never as a partial sum.
 """
 
 import math
@@ -13,9 +21,25 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Optional
 
+from perceptbudget import agx_power, device_config
+
 
 INA3221_DRIVERS = Path("/sys/bus/i2c/drivers")
 _LABEL_PATTERN = re.compile(r"in([0-9]+)_label\Z")
+
+_AUTO_DEVICE_CONFIG = object()
+
+
+def _load_agx_device_config(explicit):
+    """Resolve the device configuration argument into a config or None.
+
+    ``_AUTO_DEVICE_CONFIG`` reads the inherited ``PERCEPTBUDGET_DEVICE_CONFIG``
+    (unset keeps the NX VDD_IN behaviour), ``None`` forces NX, and a dict must
+    be an AGX configuration carrying the three module rails.
+    """
+    if explicit is _AUTO_DEVICE_CONFIG:
+        return device_config.load_device_config()
+    return explicit
 
 
 @dataclass(frozen=True)
@@ -163,11 +187,19 @@ def integrate_power_mj(
 
 
 class PowerMonitor:
-    """Poll INA3221 VDD_IN in a background thread without controlling hardware."""
+    """Poll module power in a background thread without controlling hardware.
+
+    NX default: the INA3221 VDD_IN channel. With an explicit AGX device
+    configuration: the VDD_GPU_SOC + VDD_CPU_CV + VIN_SYS_5V0 rail sum from
+    ``perceptbudget.agx_power``. The readings/threading/integration API is
+    identical in both modes; only the sampled quantity and the reported
+    ``boundary_metadata`` differ.
+    """
 
     def __init__(
         self, poll_interval: float = 0.1, *, driver_root=INA3221_DRIVERS,
         max_gap_seconds: Optional[float] = None,
+        device_config=_AUTO_DEVICE_CONFIG,
     ):
         if not math.isfinite(poll_interval) or poll_interval <= 0:
             raise ValueError("poll_interval 必须是正的有限秒数")
@@ -179,6 +211,27 @@ class PowerMonitor:
         if not math.isfinite(self.max_gap_seconds) or self.max_gap_seconds <= 0:
             raise ValueError("max_gap_seconds 必须是正的有限秒数")
         self.driver_root = Path(driver_root)
+        config = _load_agx_device_config(device_config)
+        if config is None:
+            self._agx_rails = False
+        else:
+            rails = tuple(config.get("power", {}).get("rails", ()))
+            if rails != agx_power.RAIL_LABELS:
+                raise ValueError(
+                    "显式设备配置的 power.rails 必须是 AGX 三轨 %s，实际为 %s"
+                    % (list(agx_power.RAIL_LABELS), list(rails))
+                )
+            self._agx_rails = True
+        self._boundary_metadata = (
+            agx_power.boundary_metadata() if self._agx_rails
+            else {
+                "rails": ["VDD_IN"],
+                "units": "mW per reading (mV * mA / 1000), mJ for energy",
+                "scope": "module input rail VDD_IN (can include CPU, GPU, "
+                         "memory and other loads); not GPU-only power",
+                "formula": "power_mw = voltage_mv * current_ma / 1000",
+            }
+        )
         self._readings = []
         self._lock = threading.Lock()
         self._sample_lock = threading.Lock()
@@ -197,6 +250,16 @@ class PowerMonitor:
         """A thread-safe immutable snapshot, including missed reads."""
         with self._lock:
             return tuple(self._readings)
+
+    @property
+    def boundary_metadata(self):
+        """What is actually being measured: rails, units, scope, formula."""
+        return dict(self._boundary_metadata)
+
+    @property
+    def rail_labels(self):
+        """The rail labels summed into each reading, in report order."""
+        return tuple(self._boundary_metadata["rails"])
 
     def start(self):
         """Sample once, then start polling; missing hardware is recorded safely."""
@@ -226,7 +289,10 @@ class PowerMonitor:
         """Read once synchronously; serialized with background polling."""
         with self._sample_lock:
             try:
-                power_mw = _read_vdd_in_mw(self.driver_root)
+                if self._agx_rails:
+                    power_mw = agx_power.read_rails_mw(self.driver_root)
+                else:
+                    power_mw = _read_vdd_in_mw(self.driver_root)
                 reading = PowerReading(
                     timestamp=time.monotonic(), power_mw=power_mw,
                 )
@@ -243,6 +309,10 @@ class PowerMonitor:
         return _integrate_report(
             self.readings, start, stop, self.max_gap_seconds,
         )
+
+    def report(self, start: float, stop: float) -> PowerReport:
+        """Alias of integrate_report for boundary-reporting callers."""
+        return self.integrate_report(start, stop)
 
     def integrate_mj(self, start: float, stop: float) -> Optional[float]:
         """Return the covered partial integral, preserving the earlier API."""

@@ -12,6 +12,10 @@ ALTERNATING_NO_STATE_POLICY = 'full_fast_alternating_no_state_v1'
 
 
 def load_costs(path, config):
+    from perceptbudget import agx_costs
+    device=agx_costs.explicit_device_config()
+    if device is not None:
+        return agx_costs.ordinary_fast_costs(agx_costs.load_runtime_costs(device),config)
     path=Path(path)
     costs=json.loads(path.read_text())
     recorded=json.loads((path.parent/'run.json').read_text())['config_snapshot']

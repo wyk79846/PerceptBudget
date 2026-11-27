@@ -17,6 +17,29 @@ def vision_pool_factor(config):
     return factor
 
 
+def bind_checkpoint_norm_stats(pipe, config):
+    """Bind this checkpoint's explicit statistics instead of neighbour fallbacks."""
+    if config.get('checkpoint_profile') != 'lerobot_h50_quantiles_v044':
+        return None
+    import math
+    from perceptbudget.libero_input import load_libero_norm_stats
+    stats=load_libero_norm_stats(config['norm_stats_path'])
+    if stats.get('_profile') != config['checkpoint_profile']:
+        raise ValueError('Configured statistics do not match the H50 checkpoint profile')
+    for name,width in [('state',8),('actions',7)]:
+        for key in ['q01','q99']:
+            values=stats.get(name,{}).get(key)
+            if (not isinstance(values,list) or len(values)!=width
+                    or any(not isinstance(v,(int,float)) or isinstance(v,bool) or not math.isfinite(v) for v in values)):
+                raise ValueError('Invalid configured checkpoint statistics: '+name+'.'+key)
+        if any(hi<lo for lo,hi in zip(stats[name]['q01'],stats[name]['q99'])):
+            raise ValueError('Reversed configured checkpoint quantiles: '+name)
+    pipe.norm_stats=stats
+    pipe._pb_norm_stats_source=dict(path=config['norm_stats_path'],profile=config['checkpoint_profile'],
+        binding='explicit_checkpoint_statistics')
+    return dict(pipe._pb_norm_stats_source)
+
+
 def load_model(config):
     """Use the existing constructor's chunk_size; inference is unchanged."""
     pool_factor = vision_pool_factor(config)
@@ -58,6 +81,7 @@ def load_model(config):
         vision_pool_factor=pool_factor, vision_num_layers=27, cache_frames=1,
         state_prompt_mode="fixed",
     )
+    bind_checkpoint_norm_stats(pipe, config)
     from perceptbudget.gemm_policy import apply_policy
     apply_policy(pipe, config.get('native_gemm_policy', 'autotune'))
     if not pipe._force_bf16 or any((pipe._fp8_weights, pipe._int8_weights,

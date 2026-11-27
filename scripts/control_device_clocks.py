@@ -16,8 +16,27 @@ from perceptbudget.device_clocks import ClockControl, PROFILES, MATRIX_PROFILES,
 STATE = Path('/run/perceptbudget-clocks')
 
 
+def _device_config_flag(argv):
+    """Resolve the optional global --device-config before subparser choices."""
+    pre = argparse.ArgumentParser(add_help=False)
+    pre.add_argument('--device-config')
+    known, _ = pre.parse_known_args(argv)
+    return known.device_config
+
+
 def main():
+    config_path = _device_config_flag(sys.argv[1:])
+    config = None
+    if config_path is not None:
+        # Sync the same three global aliases the parent process gets from
+        # PERCEPTBUDGET_DEVICE_CONFIG; sudo does not preserve the environment.
+        from perceptbudget import device_clocks
+        config = device_clocks.apply_explicit_profiles(config_path)
+        if config is None:
+            raise RuntimeError('Explicit --device-config could not be loaded')
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--device-config', metavar='PATH',
+                        help='Explicit AGX device configuration (absolute path, before the subcommand)')
     sub = parser.add_subparsers(dest='command', required=True)
     sub.add_parser('inspect')
     lease = sub.add_parser('lease')
@@ -44,7 +63,9 @@ def main():
     args = parser.parse_args()
     if os.geteuid() != 0:
         parser.error('Run this tool with sudo; never run the model as root')
-    if args.command=='runtime3':
+    if args.command=='runtime3' and config is None:
+        # NX literal only; an explicit AGX configuration supplies deep_idle
+        # through apply_explicit_profiles above and must not be overridden.
         PROFILES['deep_idle']=(306000000,2133000000,1497600)
     os.umask(0o077)
     STATE.mkdir(mode=0o700, exist_ok=True)
@@ -52,7 +73,11 @@ def main():
         raise RuntimeError('Unsafe root state directory')
     with (STATE/'lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        control = ClockControl()
+        if config is not None:
+            from perceptbudget.agx_clocks import AGXClockControl
+            control = AGXClockControl(config['profiles'])
+        else:
+            control = ClockControl()
         snapshot = STATE/'original.json'
         if args.command == 'inspect':
             print(json.dumps(dict(settings=control.snapshot(), actual=control.actual(),
@@ -67,7 +92,12 @@ def main():
             raise RuntimeError('Unrestored snapshot exists; run restore first')
         mode = subprocess.run(['/usr/sbin/nvpmodel', '-q'], capture_output=True,
                               text=True, check=True, timeout=10).stdout.strip().splitlines()
-        if len(mode) < 2 or mode[-1].strip() != '4' or '40W' not in mode[0]:
+        if config is not None:
+            # AGX only verifies the already selected mode; nvpmodel is never
+            # called to switch it. The measured profiles require MAXN mode0.
+            if len(mode) < 2 or mode[-1].strip() != '0' or 'MAXN' not in mode[0]:
+                raise RuntimeError('AGX requires the already selected MAXN mode0; refusing clock changes')
+        elif len(mode) < 2 or mode[-1].strip() != '4' or '40W' not in mode[0]:
             raise RuntimeError('Expected fixed 40W mode4; refusing clock changes')
         control.validate(args.profile)
         if args.command in ('cycles', 'recovery', 'paired-idle'):

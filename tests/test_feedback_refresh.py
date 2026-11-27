@@ -120,3 +120,50 @@ def test_v2_completed_control_stop_credits_a_response_despite_wall_time_lateness
             critical_step=35,candidate_event_kinds=['gripper_close'])),
         dict(commit_step=35,commit_monotonic=1.6))
     assert r.covered_events==[dict(kind='gripper_close',target_step=35)]
+
+
+@pytest.mark.parametrize('kind',['gripper_close','gripper_open'])
+def test_v3_skips_a_matching_gripper_transition_from_the_overlapping_forecast(kind):
+    reference=dict(prediction_id=1,origin=0,actions=[action()]*50,
+        events=[dict(kind=kind,target_step=29)])
+    r=review([dict(kind=kind,target_step=30)],reference,policy='overlap_pacing_v3')
+    assert r['events'][0]['suppress']
+    assert r['events'][0]['reason']=='consistent_forecast'
+
+
+@pytest.mark.parametrize('reference_kind,reference_step',[
+    ('gripper_close',24),('gripper_open',29),('turn',29)])
+def test_v3_keeps_shifted_opposite_and_new_gripper_transitions(reference_kind,reference_step):
+    reference=dict(prediction_id=1,origin=0,actions=[action()]*50,
+        events=[dict(kind=reference_kind,target_step=reference_step)])
+    r=review([dict(kind='gripper_close',target_step=30)],reference,policy='overlap_pacing_v3')
+    assert not r['events'][0]['suppress']
+
+
+def test_v3_does_not_assume_gripper_consistency_without_overlap_or_a_reference():
+    event=[dict(kind='gripper_close',target_step=30)]
+    assert not review(event,policy='overlap_pacing_v3')['events'][0]['suppress']
+    reference=dict(prediction_id=1,origin=0,actions=[action()]*30,
+        events=[dict(kind='gripper_close',target_step=29)])
+    assert not review(event,reference,policy='overlap_pacing_v3')['events'][0]['suppress']
+
+
+def test_v3_still_keeps_the_first_slowdown_and_new_gripper_on_bootstrap():
+    r=review_cues([dict(kind=k,target_step=s) for k,s in
+        [('slowdown',22),('gripper_close',25)]],prediction_id=0,origin=0,source_step=0,
+        period=.05,response_seconds=.7,margin_seconds=.025,minimum_steps=20,
+        actions=[action()]*50,reference=None,config=EventConfig(),policy='overlap_pacing_v3')
+    assert not any(e['suppress'] for e in r['events'])
+
+
+def test_consistent_gripper_cli_is_explicit_and_legacy_energy_refresh_stays_v2(monkeypatch,capsys):
+    from scripts import run_m4
+    base=['run_m4.py','--acceptance-group','m3','--energy-refresh','--dry-run']
+    monkeypatch.setattr(sys,'argv',base+['--consistent-gripper'])
+    assert run_m4.main()==0
+    result=json.loads(capsys.readouterr().out)
+    assert result['feedback_policy']=='overlap_pacing_v3'
+    assert result['H']==50 and result['N']==5
+    monkeypatch.setattr(sys,'argv',base)
+    assert run_m4.main()==0
+    assert json.loads(capsys.readouterr().out)['feedback_policy']=='overlap_pacing_v2'

@@ -20,6 +20,30 @@ SCREEN_PROFILES = ('baseline', 'gpu816', 'emc2133', 'cpu1190')
 MATRIX_PROFILES = ('baseline', 'balanced', 'gpu_emc')
 
 
+def apply_explicit_profiles(path=None):
+    """Replace only the three M4 operating-point aliases (baseline/gpu_emc/
+    deep_idle) from an explicit device configuration; every NX screening
+    default above stays untouched and None means "no explicit configuration".
+
+    Ordinary processes sync at import time through PERCEPTBUDGET_DEVICE_CONFIG
+    (so device_clock_screen.frequency_check and the cost tables see the same
+    mapping), while the root helper syncs from its explicit --device-config
+    path because sudo does not preserve the environment.
+    """
+    import os
+    source = path if path is not None else os.environ.get('PERCEPTBUDGET_DEVICE_CONFIG')
+    if not source:
+        return None
+    from perceptbudget.device_config import load_device_config, profile_tuples
+    config = load_device_config(source)
+    for name, rates in profile_tuples(config).items():
+        PROFILES[name] = rates
+    return config
+
+
+apply_explicit_profiles()
+
+
 def runtime_trace(control, emit, fd, *, seconds=120, tokens=None):
     """Finite online HIGH/LOW/STOP protocol; caller owns action timing."""
     import os

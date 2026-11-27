@@ -1,0 +1,211 @@
+{
+  "status": "completed",
+  "cells": {
+    "baseline": {
+      "hold_power_w": 12.347283234153458,
+      "modes": {
+        "Full": {
+          "samples_seconds": [
+            0.4748107846826315,
+            0.47248493414372206,
+            0.4736515237018466,
+            0.47291653230786324,
+            0.47261674981564283,
+            0.477437992580235
+          ],
+          "energy_j": 67.65319751932017,
+          "count": 6,
+          "mean_seconds": 0.4739864195386569,
+          "mean_energy_j": 11.275532919886695
+        },
+        "Fast": {
+          "samples_seconds": [
+            0.33914331160485744,
+            0.3380090110003948,
+            0.3381340382620692,
+            0.33830095548182726,
+            0.33998528588563204,
+            0.33868957310914993
+          ],
+          "energy_j": 47.589882087677935,
+          "count": 6,
+          "mean_seconds": 0.3387103625573218,
+          "mean_energy_j": 7.931647014612989
+        }
+      }
+    },
+    "gpu_emc": {
+      "hold_power_w": 8.657575174998664,
+      "modes": {
+        "Full": {
+          "samples_seconds": [
+            0.6795990811660886,
+            0.6769806798547506,
+            0.6755686784163117,
+            0.6760631930083036,
+            0.676279935054481,
+            0.6757286917418242
+          ],
+          "energy_j": 63.233899796865195,
+          "count": 6,
+          "mean_seconds": 0.6767033765402933,
+          "mean_energy_j": 10.538983299477533
+        },
+        "Fast": {
+          "samples_seconds": [
+            0.48668405413627625,
+            0.4871634589508176,
+            0.4885143730789423,
+            0.4896613787859678,
+            0.48809897154569626,
+            0.4865905838087201
+          ],
+          "energy_j": 44.40924825679018,
+          "count": 6,
+          "mean_seconds": 0.48778547005107004,
+          "mean_energy_j": 7.401541376131696
+        }
+      }
+    }
+  },
+  "rows": [
+    {
+      "profile": "baseline",
+      "mode": "Full",
+      "samples_seconds": [
+        0.4748107846826315,
+        0.47248493414372206,
+        0.4736515237018466
+      ],
+      "energy_j": 32.0612235218957,
+      "count": 3,
+      "actual": {
+        "sample_count": 67,
+        "matches": true,
+        "mismatches": [],
+        "note": "0.2s polling; not a hard real-time guarantee"
+      }
+    },
+    {
+      "profile": "baseline",
+      "mode": "Fast",
+      "samples_seconds": [
+        0.33914331160485744,
+        0.3380090110003948,
+        0.3381340382620692
+      ],
+      "energy_j": 23.88966080634302,
+      "count": 3,
+      "actual": {
+        "sample_count": 48,
+        "matches": true,
+        "mismatches": [],
+        "note": "0.2s polling; not a hard real-time guarantee"
+      }
+    },
+    {
+      "profile": "baseline",
+      "mode": "Fast",
+      "samples_seconds": [
+        0.33830095548182726,
+        0.33998528588563204,
+        0.33868957310914993
+      ],
+      "energy_j": 23.700221281334915,
+      "count": 3,
+      "actual": {
+        "sample_count": 49,
+        "matches": true,
+        "mismatches": [],
+        "note": "0.2s polling; not a hard real-time guarantee"
+      }
+    },
+    {
+      "profile": "baseline",
+      "mode": "Full",
+      "samples_seconds": [
+        0.47291653230786324,
+        0.47261674981564283,
+        0.477437992580235
+      ],
+      "energy_j": 35.591973997424475,
+      "count": 3,
+      "actual": {
+        "sample_count": 68,
+        "matches": true,
+        "mismatches": [],
+        "note": "0.2s polling; not a hard real-time guarantee"
+      }
+    },
+    {
+      "profile": "gpu_emc",
+      "mode": "Full",
+      "samples_seconds": [
+        0.6795990811660886,
+        0.6769806798547506,
+        0.6755686784163117
+      ],
+      "energy_j": 30.632775982257392,
+      "count": 3,
+      "actual": {
+        "sample_count": 97,
+        "matches": true,
+        "mismatches": [],
+        "note": "0.2s polling; not a hard real-time guarantee"
+      }
+    },
+    {
+      "profile": "gpu_emc",
+      "mode": "Fast",
+      "samples_seconds": [
+        0.48668405413627625,
+        0.4871634589508176,
+        0.4885143730789423
+      ],
+      "energy_j": 22.21123061424972,
+      "count": 3,
+      "actual": {
+        "sample_count": 70,
+        "matches": true,
+        "mismatches": [],
+        "note": "0.2s polling; not a hard real-time guarantee"
+      }
+    },
+    {
+      "profile": "gpu_emc",
+      "mode": "Fast",
+      "samples_seconds": [
+        0.4896613787859678,
+        0.48809897154569626,
+        0.4865905838087201
+      ],
+      "energy_j": 22.19801764254046,
+      "count": 3,
+      "actual": {
+        "sample_count": 69,
+        "matches": true,
+        "mismatches": [],
+        "note": "0.2s polling; not a hard real-time guarantee"
+      }
+    },
+    {
+      "profile": "gpu_emc",
+      "mode": "Full",
+      "samples_seconds": [
+        0.6760631930083036,
+        0.676279935054481,
+        0.6757286917418242
+      ],
+      "energy_j": 32.6011238146078,
+      "count": 3,
+      "actual": {
+        "sample_count": 96,
+        "matches": true,
+        "mismatches": [],
+        "note": "0.2s polling; not a hard real-time guarantee"
+      }
+    }
+  ],
+  "restored": true,
+  "scope": "Fixed-input request energy after frequency acknowledgement; shared entry cost cancels in the same-time same-frequency mode comparison"
+}

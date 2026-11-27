@@ -1,0 +1,51 @@
+{
+  "status": "completed",
+  "seed": 8,
+  "active_method": "m4_final",
+  "completed": 2000,
+  "total": 2000,
+  "methods": {
+    "m4_final": {
+      "completed": 2000,
+      "successes": 1846,
+      "failures": 154,
+      "success_rate": 0.923,
+      "total_energy_j": 261854.42071997543,
+      "missing_energy_episodes": 0,
+      "energy_complete_episodes": 2000,
+      "energy_complete_successes": 1846,
+      "energy_per_success_j": 141.84963202598885,
+      "task_seconds": 0,
+      "underflow_steps": 0,
+      "infeasible_episodes": 0,
+      "model_loads": 11,
+      "per_suite": {
+        "libero_spatial": {
+          "completed": 500,
+          "successes": 459
+        },
+        "libero_object": {
+          "completed": 500,
+          "successes": 486
+        },
+        "libero_goal": {
+          "completed": 500,
+          "successes": 475
+        },
+        "libero_10": {
+          "completed": 500,
+          "successes": 426
+        }
+      }
+    }
+  },
+  "elapsed_seconds": 37814.59728114866,
+  "error": null,
+  "current_trial": {
+    "suite": "libero_10",
+    "task_id": 9,
+    "initial_state_index": 49,
+    "method": "m4_final"
+  },
+  "estimated_remaining_seconds": 0.0
+}

@@ -1,0 +1,376 @@
+{
+  "seed": 8,
+  "initial_state_indices": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36,
+    37,
+    38,
+    39,
+    40,
+    41,
+    42,
+    43,
+    44,
+    45,
+    46,
+    47,
+    48,
+    49
+  ],
+  "suites": [
+    "libero_spatial",
+    "libero_object",
+    "libero_goal",
+    "libero_10"
+  ],
+  "task_ids": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9
+  ],
+  "episodes_per_method": 2000,
+  "methods": [
+    "m4_final"
+  ],
+  "total": 2000,
+  "created_utc": "20261118T064555Z",
+  "release_profile": {
+    "release": "m4-r4-nx-window20-no-ordinary-point",
+    "status": "isolated_nx_test_release",
+    "previous_release": "m4-final-20261112-r4",
+    "correction": "Port the current AGX refresh policy and CNN assets using the established NX runtime costs and clocks. Convert NX capture-to-ready Full priors and use observed NX CNN emergency commits.",
+    "feedback_policy": null,
+    "detector_execution": "synchronous_cpu",
+    "seed_default": 685001,
+    "init_default": 1,
+    "release_directory": "/home/wyk/workspace/PerceptBudget-NX/releases/m4-r4-nx-window20-no-ordinary-point/assets",
+    "base_config": "{release}/base_config.json",
+    "arguments": [
+      "--acceptance-group",
+      "m3",
+      "--all-tasks",
+      "--ordinary-fast",
+      "--ordinary-fast-view",
+      "pool2_agent",
+      "--ordinary-fast-tokens",
+      "320",
+      "--ordinary-fast-costs",
+      "{release}/ordinary_fast_costs.json",
+      "--fast-critical",
+      "--energy-refresh",
+      "--feedback-window-steps",
+      "20",
+      "--low-full",
+      "--three-frequency",
+      "--idle-min-ms",
+      "50",
+      "--strict-idle-threshold",
+      "--start-floor-ms",
+      "25",
+      "--critical-wait",
+      "--reuse-prefix-graphs",
+      "--ordinary-fast-positions",
+      "--external-token-selector",
+      "divprune",
+      "--fast-state-dims",
+      "8",
+      "--fast-own-budget",
+      "--external-motion-tokens",
+      "16",
+      "--critical-high",
+      "--visual-monitor",
+      "refresh",
+      "--visual-response",
+      "stop_and_replan",
+      "--grip-cnn-model",
+      "{release}/grip_model_medium302k.pt",
+      "--grip-confirmation",
+      "empty_or_unknown",
+      "--core-refresh-four",
+      "--core-refresh-add-turn",
+      "--core-refresh-add-consistency",
+      "--cnn-emergency-budget",
+      "{release}/cnn_emergency_calibration.json",
+      "--action-signals",
+      "{release}/action_signals_long_revision.json",
+      "--no-ordinary-point-dedup"
+    ],
+    "tasks": [
+      [
+        "libero_spatial",
+        0
+      ],
+      [
+        "libero_spatial",
+        1
+      ],
+      [
+        "libero_spatial",
+        2
+      ],
+      [
+        "libero_spatial",
+        3
+      ],
+      [
+        "libero_spatial",
+        4
+      ],
+      [
+        "libero_spatial",
+        5
+      ],
+      [
+        "libero_spatial",
+        6
+      ],
+      [
+        "libero_spatial",
+        7
+      ],
+      [
+        "libero_spatial",
+        8
+      ],
+      [
+        "libero_spatial",
+        9
+      ],
+      [
+        "libero_object",
+        0
+      ],
+      [
+        "libero_object",
+        1
+      ],
+      [
+        "libero_object",
+        2
+      ],
+      [
+        "libero_object",
+        3
+      ],
+      [
+        "libero_object",
+        4
+      ],
+      [
+        "libero_object",
+        5
+      ],
+      [
+        "libero_object",
+        6
+      ],
+      [
+        "libero_object",
+        7
+      ],
+      [
+        "libero_object",
+        8
+      ],
+      [
+        "libero_object",
+        9
+      ],
+      [
+        "libero_goal",
+        0
+      ],
+      [
+        "libero_goal",
+        1
+      ],
+      [
+        "libero_goal",
+        2
+      ],
+      [
+        "libero_goal",
+        3
+      ],
+      [
+        "libero_goal",
+        4
+      ],
+      [
+        "libero_goal",
+        5
+      ],
+      [
+        "libero_goal",
+        6
+      ],
+      [
+        "libero_goal",
+        7
+      ],
+      [
+        "libero_goal",
+        8
+      ],
+      [
+        "libero_goal",
+        9
+      ],
+      [
+        "libero_10",
+        0
+      ],
+      [
+        "libero_10",
+        1
+      ],
+      [
+        "libero_10",
+        2
+      ],
+      [
+        "libero_10",
+        3
+      ],
+      [
+        "libero_10",
+        4
+      ],
+      [
+        "libero_10",
+        5
+      ],
+      [
+        "libero_10",
+        6
+      ],
+      [
+        "libero_10",
+        7
+      ],
+      [
+        "libero_10",
+        8
+      ],
+      [
+        "libero_10",
+        9
+      ]
+    ],
+    "environment_model_cache_source": "/home/wyk/workspace/任务产出/perceptbudget/M4/20261104T020818.547149Z-acceptance-m3-2210a99e",
+    "model": {
+      "H": 50,
+      "N": 5,
+      "precision": "bfloat16",
+      "Full_state_dimensions": 32,
+      "Fast_state_dimensions": 8
+    },
+    "grip_monitor": {
+      "mode": "refresh",
+      "kind": "cnn_occupancy",
+      "interval": 5,
+      "confirmation": 2,
+      "confirmation_policy": "empty_or_unknown",
+      "device": "cpu",
+      "checkpoint": "{release}/grip_model_medium302k.pt",
+      "confidence_threshold": [
+        0.9744593501091003,
+        0.9641244500875473
+      ],
+      "response": "stop_and_replan",
+      "sampling": "closing_and_carrying_including_inflight",
+      "architecture": "MediumTemporalGripCNN",
+      "background": false,
+      "parameters": 302018
+    },
+    "action_signals": "action_signals_long_revision.json",
+    "critical_freshness_max_age_steps": null,
+    "gripper_lift_feedback": false,
+    "post_close_feedback": false,
+    "training_seeds": [
+      27,
+      67
+    ],
+    "calibration_seed": 79,
+    "baseline_tag": "v4-final-20261111",
+    "background_experiment_branch": "experiment/grip-background-20261112",
+    "evidence": [],
+    "historical_evidence_before_correction": [
+      "/home/wyk/workspace/任务产出/perceptbudget/M4/视觉异常监测/20261112T014705Z-夹爪持物识别_历史低成功率对照_seed547420_40任务",
+      "/home/wyk/workspace/任务产出/perceptbudget/M4/视觉异常监测/20261112T025015Z-夹爪持物识别_历史低成功率扩测_两seed80任务"
+    ],
+    "algorithm_source": "m4-r4-agx-window20-no-ordinary-point-20261118t054021z",
+    "output_directory": "/home/wyk/workspace/任务产出/perceptbudget/M4",
+    "core_refresh_rules": [
+      "confirmed_action_events",
+      "observation20_service_window",
+      "cnn_feedback",
+      "ordinary_turn_filter",
+      "prediction_consistency",
+      "action_disagreement_supplement"
+    ],
+    "removed_refresh_rules": [
+      "phase_coverage",
+      "phase_wait_coalescing",
+      "completed_point_dedup"
+    ],
+    "feedback_window_steps": 20,
+    "ordinary_point_dedup": false,
+    "core_refresh_policy": "core_four_plus_turn_consistency_v1"
+  },
+  "max_steps": {
+    "libero_spatial": 220,
+    "libero_object": 280,
+    "libero_goal": 300,
+    "libero_10": 520
+  },
+  "energy_scope": "module_input_task_start_to_terminal",
+  "order": "For each task, run init0..49 for each method in the listed order",
+  "model_lifetime": "One resident Full model through all task-paired blocks; restart only for RAM/OOM",
+  "retain_trial_artifacts": false,
+  "execution_ready": true,
+  "parameter_updates": false,
+  "environment_hard_reset": true
+}

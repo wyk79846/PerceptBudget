@@ -83,6 +83,18 @@ def main():
     parser.add_argument('--phase-refresh',action='store_true',help='M3: suppress repeated event refresh within an already refreshed motion phase')
     parser.add_argument('--simplified-refresh',action='store_true',help='Combine active phase memory, turn-direction identity and smooth-bend filtering; allow the H50 window instead of a20/30-step cap')
     parser.add_argument('--energy-refresh',action='store_true',help='Simplified Full plus prediction-consistency filtering and a20-step ordinary feedback window; no30-step cap')
+    parser.add_argument('--core-refresh-four',action='store_true',help='Only confirmed events, completed-point dedup, observation+service motion window, and CNN feedback; use --feedback-window-steps for the base window')
+    parser.add_argument('--core-refresh-add-phase',action='store_true',help='On top of core-four, restore only completed typed phase coverage and its turn-direction check')
+    parser.add_argument('--core-refresh-add-turn',action='store_true',help='On top of core-four, restore only smooth isolated-turn filtering; phase coverage remains disabled')
+    parser.add_argument('--core-refresh-add-consistency',action='store_true',help='Retain core-four plus turn filtering and add only the original V3 forecast-consistency predicate')
+    parser.add_argument('--no-ordinary-point-dedup',action='store_true',
+        help='Skip completed-point filtering of ordinary action events; retain action-difference candidate checks')
+    parser.add_argument('--cnn-emergency-budget',type=Path,help='Independent measured unguided HIGH Full service priors for CNN stop-and-replan')
+    parser.add_argument('--no-prediction-consistency',action='store_true',help='Disable only repeated-forecast suppression, retaining the feedback window')
+    parser.add_argument('--feedback-window-steps',type=int,choices=(10,20),
+        help='Energy-refresh request window, default10 for core-four and20 otherwise; full service budget is still added, prediction consistency retained')
+    parser.add_argument('--consistent-gripper',action='store_true',
+        help='Skip gripper refreshes already present at matching times in the preceding prediction')
     parser.add_argument('--action-signals',type=Path,
         help='Opt-in pooled action-signal settings JSON; enrich M1 cues with a20/22-step request budget')
     parser.add_argument('--safe-failure-probe',type=Path,help='Opt-in trained SAFE checkpoint; default v4 is unchanged')
@@ -116,6 +128,8 @@ def main():
     parser.add_argument('--environment-cache-from',type=Path,help='Reuse a passed identical M4 task environment preflight')
     parser.add_argument('--run-dir',type=Path,help=argparse.SUPPRESS)
     args=parser.parse_args()
+    if args.feedback_window_steps is None:
+        args.feedback_window_steps=10 if args.core_refresh_four else 20
     if args.grip_cnn_model and (not args.visual_monitor or args.visual_grasp_check):
         parser.error('--grip-cnn-model requires --visual-monitor and replaces --visual-grasp-check')
     if args.grip_confirmation!='empty_twice' and not args.grip_cnn_model:
@@ -130,6 +144,24 @@ def main():
         parser.error('--safe-failure-probe requires M3 three-frequency energy refresh')
     if args.action_signals and (args.acceptance_group!='m3' or not args.energy_refresh):
         parser.error('--action-signals requires --acceptance-group m3 --energy-refresh')
+    if args.consistent_gripper and (args.acceptance_group!='m3' or not args.energy_refresh):
+        parser.error('--consistent-gripper requires --acceptance-group m3 --energy-refresh')
+    if args.feedback_window_steps!=20 and (args.acceptance_group!='m3' or not args.energy_refresh):
+        parser.error('--feedback-window-steps 10 requires --acceptance-group m3 --energy-refresh')
+    if args.core_refresh_four and (args.acceptance_group!='m3' or not args.energy_refresh):
+        parser.error('--core-refresh-four requires m3 energy refresh')
+    if args.core_refresh_add_phase and not args.core_refresh_four:
+        parser.error('--core-refresh-add-phase requires --core-refresh-four')
+    if args.core_refresh_add_turn and (not args.core_refresh_four or args.core_refresh_add_phase):
+        parser.error('--core-refresh-add-turn requires core-four without --core-refresh-add-phase')
+    if args.core_refresh_add_consistency and (not args.core_refresh_add_turn or args.core_refresh_add_phase):
+        parser.error('--core-refresh-add-consistency requires the standalone core-turn experiment')
+    if args.no_ordinary_point_dedup and not args.core_refresh_four:
+        parser.error('--no-ordinary-point-dedup requires --core-refresh-four')
+    if args.cnn_emergency_budget and (not args.three_frequency or args.visual_monitor!='refresh' or args.visual_response!='stop_and_replan'):
+        parser.error('--cnn-emergency-budget requires three-frequency CNN stop-and-replan')
+    if args.no_prediction_consistency and (args.acceptance_group!='m3' or not args.energy_refresh or args.feedback_window_steps!=10):
+        parser.error('--no-prediction-consistency requires m3 energy refresh and --feedback-window-steps 10')
     if args.fast_every_event and not args.fast_critical:
         parser.error('--fast-every-event requires --fast-critical')
     if args.critical_high and (args.acceptance_group!='m3' or not args.three_frequency or not args.energy_refresh or args.full_energy):
@@ -304,7 +336,9 @@ def main():
             m3_phase_coverage_memory='all_active_v1',m3_event_identity='turn_direction_v1',
             m3_ordinary_turn_policy='context_v1',m3_max_refresh_interval=50)
     if args.energy_refresh:
-        cfg.update(m3_feedback_policy='overlap_pacing_v2',m3_feedback_minimum_steps=20)
+        cfg.update(m3_feedback_policy='overlap_pacing_v3' if args.consistent_gripper else 'overlap_pacing_v2',
+            m3_feedback_minimum_steps=args.feedback_window_steps)
+        if args.no_prediction_consistency:cfg['m3_prediction_consistency_enabled']=False
     if args.action_signals:
         from perceptbudget.action_signal_experiment import load_settings as load_action_signals
         cfg['m3_action_signal_settings']=load_action_signals(args.action_signals)
@@ -393,6 +427,15 @@ def main():
     pair=bool(args.full_frequency_pair or args.continue_overhead_pair or args.ordinary_fast_pair or args.request_capture_pair or args.visual_monitor_pair)
     variant_count=len(cfg['m4_diagnostic_variants']) if pair and cfg.get('m4_diagnostic_variants') else 2
     if args.ordinary_fast_pair:cfg['m4_common_low_tail_seconds']=3.
+    if args.core_refresh_four:
+        from perceptbudget.core_refresh import configure
+        configure(cfg,phase_coverage=args.core_refresh_add_phase,ordinary_turn=args.core_refresh_add_turn,
+            forecast_consistency=args.core_refresh_add_consistency,
+            action_signals=cfg.get('m3_action_signal_settings') if args.action_signals else None,
+            window_steps=args.feedback_window_steps,ordinary_point_dedup=not args.no_ordinary_point_dedup)
+    if args.cnn_emergency_budget:
+        from perceptbudget.cnn_emergency_budget import load_calibration
+        cfg['m3_cnn_emergency_calibration']=load_calibration(args.cnn_emergency_budget)
     continuation=None
     if args.resume_from:
         from perceptbudget.m4_acceptance import resume_joint,resume_full
@@ -422,6 +465,11 @@ def main():
             event_identity=cfg.get('m3_event_identity'),ordinary_turn_policy=cfg.get('m3_ordinary_turn_policy'),full_approach_delta=args.full_approach_delta,
             max_refresh_interval=cfg.get('m3_max_refresh_interval'),
             feedback_policy=cfg.get('m3_feedback_policy'),feedback_minimum_steps=cfg.get('m3_feedback_minimum_steps'),
+            prediction_consistency_enabled=cfg.get('m3_prediction_consistency_enabled',True),
+            core_refresh_policy=cfg.get('m3_core_refresh_policy'),core_refresh_window_steps=cfg.get('m3_core_refresh_window_steps'),
+            ordinary_point_dedup=cfg.get('m3_core_refresh_ordinary_point_dedup',True),
+            phase_refresh_effective=cfg.get('m3_phase_refresh'),phase_wait_effective=cfg.get('m3_critical_wait_phases'),
+            supplemental_action_signals_enabled=cfg.get('m3_action_signal_settings') is not None,
             action_signal_settings=cfg.get('m3_action_signal_settings'),
             compute_profiles=['baseline','gpu_emc'] if cfg['m4_enabled'] or args.low_full else ['baseline'],
             policies=10 if cfg['m4_enabled'] else 1,
@@ -449,6 +497,10 @@ def main():
         if args.acceptance_group:cfg['m4_precompiled_environments']=True
         from scripts.eval_pooled_views import CLEANUP_GATE
         result=recording_session(cfg,settings,args.run_dir,CLEANUP_GATE)
+        if cfg.get('m5_initial_state_indices') is not None and not cfg.get('m5_retain_trial_artifacts', True):
+            _write_json_atomically(args.run_dir/'summary.json',
+                                   dict(status=result['status'], completed=len(result['episodes'])))
+            return 0
         # Audit selected compute frequency, not M3's fixed high-frequency assumption.
         from perceptbudget.m4_acceptance import clock_audit
         audits=[];service_ledgers=[]
@@ -522,6 +574,15 @@ def main():
             if args.phase_refresh:command.append('--phase-refresh')
             if args.simplified_refresh:command.append('--simplified-refresh')
             if args.energy_refresh:command.append('--energy-refresh')
+            if args.feedback_window_steps!=20 or args.core_refresh_four:command.extend(['--feedback-window-steps',str(args.feedback_window_steps)])
+            if args.no_prediction_consistency:command.append('--no-prediction-consistency')
+            if args.core_refresh_four:command.append('--core-refresh-four')
+            if args.core_refresh_add_phase:command.append('--core-refresh-add-phase')
+            if args.core_refresh_add_turn:command.append('--core-refresh-add-turn')
+            if args.core_refresh_add_consistency:command.append('--core-refresh-add-consistency')
+            if args.no_ordinary_point_dedup:command.append('--no-ordinary-point-dedup')
+            if args.cnn_emergency_budget:command.extend(['--cnn-emergency-budget',str(args.cnn_emergency_budget.resolve())])
+            if args.consistent_gripper:command.append('--consistent-gripper')
             if args.action_signals:command.extend(['--action-signals',str(args.action_signals.resolve())])
             if args.safe_failure_probe:command.extend(['--safe-failure-probe',str(args.safe_failure_probe.resolve()),'--safe-probe-mode',args.safe_probe_mode])
             if args.visual_monitor:command.extend(['--visual-monitor',args.visual_monitor,'--visual-response',args.visual_response,'--visual-detector',args.visual_detector])

@@ -22,15 +22,23 @@ def prediction_timing(config, torch, predict, mode='Full'):
         samples = costs['cells']['baseline']['modes'][mode]['samples_seconds']
         source = 'ordinary_fast_costs / baseline / ' + mode
     else:
-        from perceptbudget.m4_costs import load_service_costs
-        cells = config.get('m3_low_full_costs', {}).get('cells')
-        if not cells:
-            cells = load_service_costs(config['m4_settings'])
-        samples = [value for cell in cells
-                   if cell['mode'] == mode and cell['profile'] == 'baseline'
-                   and cell['history'] == 'hot'
-                   for value in cell['service_samples_seconds']]
-        source = 'stored service costs / baseline / hot / ' + mode
+        from perceptbudget import agx_costs
+        device = agx_costs.explicit_device_config()
+        if device is not None:
+            runtime = agx_costs.load_runtime_costs(device)
+            samples = list(runtime['steady']['baseline'][mode]['samples_seconds'])
+            source = ('agx runtime costs / steady / baseline / ' + mode
+                      + ' / ' + runtime['_source'])
+        else:
+            from perceptbudget.m4_costs import load_service_costs
+            cells = config.get('m3_low_full_costs', {}).get('cells')
+            if not cells:
+                cells = load_service_costs(config['m4_settings'])
+            samples = [value for cell in cells
+                       if cell['mode'] == mode and cell['profile'] == 'baseline'
+                       and cell['history'] == 'hot'
+                       for value in cell['service_samples_seconds']]
+            source = 'stored service costs / baseline / hot / ' + mode
     if not samples or any(not math.isfinite(value) or value <= 0 for value in samples):
         raise ValueError('Missing stored evaluation timing for ' + mode)
     return dict(trials_ms=[value * 1000 for value in samples],
@@ -392,6 +400,7 @@ def resident_quality(config, directory, kind, *, resume=False, cleanup_gate=None
         scope='task0 calibration; task3 holdout; seed7/init0; no clock changes',
         holdout_policy='Full task3 collected early to avoid reloading, never used to select a camera')
     m5_states = cfg.get('m5_initial_state_indices')
+    compact_m5 = m5_states is not None and not cfg.get('m5_retain_trial_artifacts', True)
     if m5_states is not None and cfg.get('m5_resume_record'):
         prior = json.loads(Path(cfg['m5_resume_record']).read_text())
         record.update(episodes=prior['episodes'],
@@ -415,11 +424,20 @@ def resident_quality(config, directory, kind, *, resume=False, cleanup_gate=None
                                                      previous_error=record.get('error')))
         record.update(status='loading', error=None, active_run=None)
     if cleanup_gate:
-        gate_record = json.loads((Path(cleanup_gate)/'reset_reuse_audit.json').read_text())
-        if not gate_record.get('passed') or gate_record.get('candidate') not in ('hard_reset_render_buffer_cleanup', 'hard_reset_shared_egl') \
-           or len(gate_record['cases']) != 6 or gate_record['render_cleanup']['errors']:
-            raise ValueError('Require six-task passed hard-reset cleanup gate')
-        record['cleanup_gate'] = str(cleanup_gate)
+        from perceptbudget.device_config import load_device_config
+        if load_device_config() is not None:
+            import mujoco
+            from perceptbudget.agx_environment import compiled_cleanup_gate
+            source=directory/'environment_cache.json'
+            gate_record=compiled_cleanup_gate(json.loads(source.read_text()),task_plan,mujoco.__version__)
+            record['cleanup_gate']=str(source)
+            record['cleanup_gate_scope']=gate_record['scope']
+        else:
+            gate_record = json.loads((Path(cleanup_gate)/'reset_reuse_audit.json').read_text())
+            if not gate_record.get('passed') or gate_record.get('candidate') not in ('hard_reset_render_buffer_cleanup', 'hard_reset_shared_egl') \
+               or len(gate_record['cases']) != 6 or gate_record['render_cleanup']['errors']:
+                raise ValueError('Require six-task passed hard-reset cleanup gate')
+            record['cleanup_gate'] = str(cleanup_gate)
     record['calibration_only'] = calibration_only
     if task_plan is not None:
         record.update(task_plan=list(task_plan), vision_pool_factor=pool_factor,
@@ -452,12 +470,13 @@ def resident_quality(config, directory, kind, *, resume=False, cleanup_gate=None
         record.update(scope='M5 frozen policy; official LIBERO initial states; actual async RTC',
             seed=cfg['evaluation_seed'], initial_state_indices=m5_states,
             holdout_policy='Parameters frozen before this evaluation')
-    expected = {(s, 0, v) for s, _, v in calibration_plan(kind)}
-    completed = {(r['suite'], r['task_id'], r['view']) for r in record['episodes']}
-    if calibration_only and expected <= completed:
-        record['status'] = 'completed'
-        _write_json_atomically(path, record)
-        return record
+    if calibration_only:
+        expected = {(s, 0, v) for s, _, v in calibration_plan(kind)}
+        completed = {(r['suite'], r['task_id'], r['view']) for r in record['episodes']}
+        if expected <= completed:
+            record['status'] = 'completed'
+            _write_json_atomically(path, record)
+            return record
     def save():
         _write_json_atomically(path, record)
     save()
@@ -539,13 +558,14 @@ def resident_quality(config, directory, kind, *, resume=False, cleanup_gate=None
                 if cfg.get('m4_rtc_delay_sensitivity'):
                     from perceptbudget.rtc_sensitivity import variants
                     views=variants()
-                done = {(r['suite'], r['task_id'], r['view']) for r in record['episodes']}
-                views = tuple(v for v in views if (suite, tid, v) not in done)
                 if m5_states is not None:
                     from perceptbudget.m5_evaluation import trial_key
                     done = {trial_key(r) for r in record['episodes']}
                     views = tuple(v for v in ('full',)
                         if (suite,tid,current_trial[2],v) not in done)
+                else:
+                    done = {(r['suite'], r['task_id'], r['view']) for r in record['episodes']}
+                    views = tuple(v for v in views if (suite, tid, v) not in done)
                 if not views:
                     continue
                 if adapter is not None:
@@ -927,7 +947,7 @@ def resident_quality(config, directory, kind, *, resume=False, cleanup_gate=None
                                          if r['suite']==suite and r['task_id']==tid)
                         review = compare_initial(reference, info)
                     result['initial_pair_review'] = review
-                    if record_only:
+                    if record_only and not compact_m5:
                         from perceptbudget.action_events import EventConfig, analyze_episode
                         event_record = analyze_episode(active, EventConfig(**child_cfg.get('m3_events', {})))
                         _write_json_atomically(active/'action_events.json', event_record)
@@ -944,13 +964,16 @@ def resident_quality(config, directory, kind, *, resume=False, cleanup_gate=None
                         initial_pair_review=review, inference_median_ms=result['steady_inference_median_ms']))
                     if dual_visual:
                         record['episodes'][-1].update(episode_geometry(visual_fast_mode,view!='full' or explicit_visual))
-                    if record_only:
+                    if record_only and not compact_m5:
                         record['episodes'][-1]['action_events'] = str(active/'action_events.json')
                     if m5_states is not None:
                         from perceptbudget.m5_evaluation import finish_trial
                         finish_trial(active,record['episodes'][-1],child_cfg,requests)
                     record['status'] = 'running'
                     save()
+                    if compact_m5:
+                        from perceptbudget.m5_evaluation import discard_trial_details
+                        discard_trial_details(active)
                     print('quality_episode='+json.dumps(record['episodes'][-1]), flush=True)
                     del episode, requests, result
                     checked = None

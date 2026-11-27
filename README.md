@@ -1,89 +1,33 @@
-# PerceptBudget
+# PerceptBudget · Orin NX 的 M4 行为基准
 
-**为灵玑 OS 构建更加省电、同时追求高准确率的 VLA 推理方案。**
+本分支保存发布版 `m4-r4-nx-window20-no-ordinary-point`。它是 RelayRT 接口重构的行为对照。π0.5 在 NX 上以 Full、Fast 和 Continue 三种模式运行，用动作前瞻安排刷新和调频，抓持报警触发高频 Full 恢复。
 
-PerceptBudget 面向机器人端侧的视觉—语言—动作模型推理，通过按需刷新感知、选择 Full/Fast 推理模式和调节设备频率，减少执行过程中的冗余计算。当前以 π0.5 和 NVIDIA Jetson Orin 为验证平台，用任务成功率衡量任务完成能力，同时记录整任务能量、完成时间与动作供给情况。
+## 评测记录
 
-## 方案
+2026 年 11 月 18 日启动的 LIBERO 闭环评测固定 seed 8，覆盖四个任务集各 10 个任务、每任务 50 个官方初态。M4 成功 **1,846 / 2,000（92.30%）**。Spatial 成功 459/500，Object 486/500，Goal 475/500，Long 426/500。
 
-| 模式 | 行为 | 用途 |
-|---|---|---|
-| Full | 双视角共 512 个视觉 token，输入完整的 32 维填充 state | 获取完整上下文并更新动作计划 |
-| Fast | 外部视角 64＋腕部视角 256 个视觉 token，输入 8 维实际 state | 在选定刷新阶段减少感知计算 |
-| Continue | 继续执行已生成动作，根据可用空闲窗口降低设备频率 | 减少重复推理和执行间隙的能量消耗 |
+[原始评测计划](docs/metrics/nx_seed8/plan.json) · [原始结算](docs/metrics/nx_seed8/progress.json) · [配置预检](docs/metrics/nx_seed8/configuration-preflight.json)
 
-刷新时机结合尚未执行的动作、夹爪切换、减速、转向和新旧预测变化判断。推理与控制真实异步运行，RTC 使用完整 VJP 引导衔接新旧动作。关键刷新采用高频，普通刷新优先使用满足时限的中频，Continue 使用低频。
+## 源码与配置
 
-推理后端为 **FlashRT 感知上下文＋OpenPI 动作专家**，使用 source-step CUDA Graph、条件缓存、FlashAttention 和融合归一化。比较过程保持同一 checkpoint、H=50、N=5 与 BF16 配置。
+`perceptbudget/`、`scripts/`、`tests/`、`patches/` 和 `third_party/` 对应评测发布目录中的源文件。根目录的 [m4_final.json](m4_final.json) 与原始评测计划内的 `release_profile` 相同。[assets](assets/) 中保存了当时的基础配置、动作阈值、设备成本和 CNN 报警恢复预算。配置保留评测机原路径，便于逐项核验。
 
-## 当前进度
-
-更新日期：**2026-11-12**。
-
-| 工作 | 已完成的进展 |
-|---|---|
-| 端侧运行闭环 | 已接通动作前瞻刷新、Full/Fast、三档频率、RTC、功率记录与资源异常续测 |
-| 大规模配对评测 | Orin NX 上完成 25 个随机种子、两种方法各 1,000 回合的配对评测 |
-| 当前配置 | **`m4-final-20261112-r1`**；关闭旧夹爪反馈与16步补刷新，保留CNN；[运行配置](m4_final.json)与[订正报告](docs/M4_ACCEPTANCE_FINAL.md) |
-| AGX Orin 64GB | 运行环境、模型及 RTC 已验证；带 RTC 的 Full 固定输入推理约 300 ms |
-| 视觉反馈 | 同步CPU时序CNN＋空夹报警停等纳入M4验收；后台检测保留在实验分支 |
-
-### M4订正与历史验收
-
-2026-11-12订正：关闭旧夹爪开度/抬起反馈和关键动作前16步补刷新，保留正常动作事件与CNN报警。下述120回合属于订正前版本；订正后结果由M5重新测量。
-
-按历史低成功率seed547420、685001、234544各40回合配对，终版107/120成功，历史v4为97/120，固定异步q10为102/120；总能量相对q10少41.87%，相对历史v4多2.10%。该组是已知薄弱seed的定向补测。29次报警中28真1误；新增成功12项中11项有正确报警后的持物恢复链条。
-
-[订正报告与历史记录](docs/M4_ACCEPTANCE_FINAL.md)。当前入口使用[action_signals_m4_final.json](action_signals_m4_final.json)及同步CNN，两项遗留补刷新均已关闭。
-
-### 已测节能与成功率
-
-25 个随机种子，每个种子覆盖四个 LIBERO 集合各 10 个任务，固定 init=1，两组各 1,000 回合。
-
-| 指标 | 动态调度候选 | 固定异步 q10 |
-|---|---:|---:|
-| 任务成功 | 852/1,000（85.2%） | 873/1,000（87.3%） |
-| 总任务能量，含失败 | 135,857.82 J | 244,824.41 J |
-| 平均刷新间隔 | 22.23 步 | 10.00 步 |
-
-候选总能量降低 **44.51%**；双方共同成功的 767 个配对任务中，能量降低 **44.76%**。候选成功率低 **2.1 个百分点**，后续继续围绕抓取反馈和接触阶段提高任务完成能力。
-
-这组 1,000 回合结果属于**关闭额外补刷新之前的候选版**。历史冻结 v4 关闭关键动作前的额外时效补刷新、保留夹爪抬起反馈；在 87 个实际触发过该机制的回合中，开关两组均成功 25 次，关闭后总能量少 2.95%。该旧 v4 尚未重跑完整 1,000 回合，两个范围分别记录。
-
-[配对评测详情](docs/CAMPAIGN_25_SEEDS_20261110.md) · [当前进度与后续工作](docs/PROGRESS.md) · [可核对的汇总数据](docs/metrics/progress_20261112.json)
-
-### AGX 推理验证
-
-AGX Orin 64GB，H=50、N=5、BF16，GPU 频率 1,300.5 MHz，固定同一组预处理后的图像与 state：
-
-| 路径 | 预热后的耗时 |
-|---|---:|
-| FlashRT 原生推理，不带 RTC | 160.59–160.72 ms，2 次功能验证计时 |
-| Full＋RTC，正式 source-step CUDA Graph 路径 | 中位数 **299.58 ms**，12 次范围 298.99–300.39 ms |
-
-RTC 图的动作输出与 VJP 范数通过同输入参考校验。计时包括视觉上下文、动作求解及 CPU 动作输出，不含取图、外部图像/state 预处理、控制执行、模型加载和图准备。AGX 上完整闭环的成功率及整任务节能仍待测量。
-
-## 配置与检查
-
-M4验收复现入口为 `python scripts/run_m4_final.py --seed 685001 --init 1`，参数见 [m4_final.json](m4_final.json)。
-
-先准备兼容的 CUDA/PyTorch、FlashRT、OpenPI 与模型权重，并将 [config.json](config.json) 中的本机路径指向实际安装位置。默认基线配置见 [baseline.py](perceptbudget/baseline.py)；动态调度入口为 [run_m4.py](scripts/run_m4.py)，冻结 v4 的行为说明见 [版本记录](docs/MECHANISM1_V4.md)。
-
-在已配置的 Python 环境中检查设置、查看固定 q10 基线的启动计划：
+复核单次运行的参数可使用以下命令：
 
 ```bash
-python scripts/check_setup.py
-python scripts/run_baseline.py --suite libero_spatial --task-id 0 --q 10 --dry-run
+python scripts/run_m4_final.py --seed 8 --init 0 --dry-run
 ```
 
-上述命令不加载模型。动态调度需要设备成本数据与对应运行参数，详见[进度记录](docs/PROGRESS.md)。
+全量评测入口为 [scripts/run_m5.py](scripts/run_m5.py)。在配置好依赖的 NX 上，用以下命令生成与原实验相同范围的新计划：
 
-## 项目目录
+```bash
+python scripts/run_m5.py --seed 8 --methods m4_final --prepare
+```
 
-- `perceptbudget/`：推理适配、动作刷新、RTC、设备调度、功率记录与反馈模块。
-- `scripts/`：基线运行、动态调度、标定、诊断与结果分析。
-- `tests/`：功能、数值、时序与记录一致性检查。
-- `patches/`：FlashRT 低内存加载和分词器缓存补丁。
-- `docs/`：版本、实验方法、设备操作和进度记录。
+## 外置依赖
 
-模型权重、训练图像和大体积运行输出保存在仓库之外。公开的阶段汇总见 [docs/metrics/](docs/metrics/)；当前视觉反馈实验见[实验入口](docs/experiments/visual_monitor/README.md)。
+原实验使用自训的 302,018 参数腕部 CNN `grip_model_medium302k.pt`，该权重与 π0.5 checkpoint 由项目评测环境提供。CNN 放在 `release_directory` 对应的资产目录中，可以按 [SHA-256 清单](assets/SHA256SUMS) 核验。完整闭环还使用 FlashRT、OpenPI、LIBERO 以及与原始 40 任务对应的已编译环境缓存。
+
+换机器时，先在本地配置副本中把 `m4_final.json` 的 `release_directory` 指向本次检出的 `assets/`，把 `environment_model_cache_source` 指向匹配的缓存。核对 `config.json`、`assets/base_config.json` 与运行入口中的解释器、模型、输出和后端路径。重构对照使用相同设备预算和模型配置。
+
+[日常开发分支](https://github.com/wyk79846/PerceptBudget/tree/project/perceptbudget)

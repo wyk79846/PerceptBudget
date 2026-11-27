@@ -1,12 +1,13 @@
 {
-  "release": "m4-final-20261112-r3",
-  "status": "corrected_pending_closed_loop",
-  "previous_release": "m4-final-20261112-r2",
-  "correction": "Retain r2 recovery budgets and emergency high Full. CNN alarms accept empty+empty or empty+unknown in either order; held, ineligible and open-gripper states reset confirmation. Ongoing M5 remains frozen at r1.",
+  "release": "m4-r4-nx-window20-no-ordinary-point",
+  "status": "isolated_nx_test_release",
+  "previous_release": "m4-final-20261112-r4",
+  "correction": "Port the current AGX refresh policy and CNN assets using the established NX runtime costs and clocks. Convert NX capture-to-ready Full priors and use observed NX CNN emergency commits.",
+  "feedback_policy": null,
   "detector_execution": "synchronous_cpu",
   "seed_default": 685001,
   "init_default": 1,
-  "release_directory": "/home/wyk/workspace/任务产出/perceptbudget/releases/m4-final-20261112",
+  "release_directory": "/home/wyk/workspace/PerceptBudget-NX/releases/m4-r4-nx-window20-no-ordinary-point/assets",
   "base_config": "{release}/base_config.json",
   "arguments": [
     "--acceptance-group",
@@ -21,6 +22,8 @@
     "{release}/ordinary_fast_costs.json",
     "--fast-critical",
     "--energy-refresh",
+    "--feedback-window-steps",
+    "20",
     "--low-full",
     "--three-frequency",
     "--idle-min-ms",
@@ -29,8 +32,6 @@
     "--start-floor-ms",
     "25",
     "--critical-wait",
-    "--critical-wait-phases",
-    "--phase-refresh",
     "--reuse-prefix-graphs",
     "--ordinary-fast-positions",
     "--external-token-selector",
@@ -41,16 +42,22 @@
     "--external-motion-tokens",
     "16",
     "--critical-high",
-    "--action-signals",
-    "{project}/action_signals_m4_final.json",
     "--visual-monitor",
     "refresh",
     "--visual-response",
     "stop_and_replan",
     "--grip-cnn-model",
-    "{release}/grip_model.pt",
+    "{release}/grip_model_medium302k.pt",
     "--grip-confirmation",
-    "empty_or_unknown"
+    "empty_or_unknown",
+    "--core-refresh-four",
+    "--core-refresh-add-turn",
+    "--core-refresh-add-consistency",
+    "--cnn-emergency-budget",
+    "{release}/cnn_emergency_calibration.json",
+    "--action-signals",
+    "{release}/action_signals_long_revision.json",
+    "--no-ordinary-point-dedup"
   ],
   "tasks": [
     [
@@ -229,17 +236,18 @@
     "confirmation": 2,
     "confirmation_policy": "empty_or_unknown",
     "device": "cpu",
-    "checkpoint": "{release}/grip_model.pt",
+    "checkpoint": "{release}/grip_model_medium302k.pt",
     "confidence_threshold": [
-      0.9628378558158874,
-      0.9667943525314331
+      0.9744593501091003,
+      0.9641244500875473
     ],
     "response": "stop_and_replan",
     "sampling": "closing_and_carrying_including_inflight",
-    "architecture": "TemporalGripCNN",
-    "background": false
+    "architecture": "MediumTemporalGripCNN",
+    "background": false,
+    "parameters": 302018
   },
-  "action_signals": "action_signals_m4_final.json",
+  "action_signals": "action_signals_long_revision.json",
   "critical_freshness_max_age_steps": null,
   "gripper_lift_feedback": false,
   "post_close_feedback": false,
@@ -254,5 +262,23 @@
   "historical_evidence_before_correction": [
     "/home/wyk/workspace/任务产出/perceptbudget/M4/视觉异常监测/20261112T014705Z-夹爪持物识别_历史低成功率对照_seed547420_40任务",
     "/home/wyk/workspace/任务产出/perceptbudget/M4/视觉异常监测/20261112T025015Z-夹爪持物识别_历史低成功率扩测_两seed80任务"
-  ]
+  ],
+  "algorithm_source": "m4-r4-agx-window20-no-ordinary-point-20261118t054021z",
+  "output_directory": "/home/wyk/workspace/任务产出/perceptbudget/M4",
+  "core_refresh_rules": [
+    "confirmed_action_events",
+    "observation20_service_window",
+    "cnn_feedback",
+    "ordinary_turn_filter",
+    "prediction_consistency",
+    "action_disagreement_supplement"
+  ],
+  "removed_refresh_rules": [
+    "phase_coverage",
+    "phase_wait_coalescing",
+    "completed_point_dedup"
+  ],
+  "feedback_window_steps": 20,
+  "ordinary_point_dedup": false,
+  "core_refresh_policy": "core_four_plus_turn_consistency_v1"
 }

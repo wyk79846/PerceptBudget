@@ -21,7 +21,7 @@
     30,
     40
   ],
-  "execution_mode": "rtc_actual_async",
+  "execution_mode": "m3_formal_actual_async",
   "action_handoff": "rtc_vjp_actual_history",
   "model_lifetime": "session",
   "refresh_anchor": "request",
@@ -70,8 +70,8 @@
     ],
     "task_ids_status": "verified_30_unique_tasks_20261014",
     "trials_per_task": 1,
-    "init_state_index": 0,
-    "seed": 7,
+    "init_state_index": 1,
+    "seed": 685001,
     "baseline_q": 5,
     "allowable_drop_pp": {
       "target": 5,
@@ -102,5 +102,6 @@
   "baseline_id": "pi05-h50-n5-state-rtc-flash-norm-autotune",
   "baseline_reference_run": "/home/wyk/workspace/任务产出/perceptbudget/M1/20261020T035931.024165Z-openpi-rtc-actual-cfaef1e3",
   "rtc_suffix_only_vjp": false,
-  "explicit_actual_delay_experiment": true
+  "explicit_actual_delay_experiment": true,
+  "m3_nx_initial_full_commit_allowance_seconds": 0.05
 }

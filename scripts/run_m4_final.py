@@ -58,7 +58,8 @@ def main():
             arguments=arguments(saved,args.task_indices),model_loaded=False),ensure_ascii=False,indent=2))
         return 0
     stamp=datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')
-    folder=args.output or ROOT.parent/'任务产出/perceptbudget/M4'/f'{stamp}-m4-final-seed{args.seed}'
+    output = Path(saved['output_directory']) if 'output_directory' in saved else ROOT.parent/'任务产出/perceptbudget/M4'
+    folder=args.output or output/f'{stamp}-m4-final-seed{args.seed}'
     command=prepare(folder,args.seed,args.init,args.task_indices)
     if args.resume_from:command+=['--resume-from',str(args.resume_from.resolve())]
     print('run_dir='+str(folder),flush=True)

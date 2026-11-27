@@ -11,8 +11,12 @@ from perceptbudget.m4_candidates import hold_energy
 def load_costs(settings):
     import json
     from pathlib import Path
+    from perceptbudget import agx_costs
     from perceptbudget.m4_costs import load_service_costs
     from perceptbudget.m4_candidates import wait_model
+    device=agx_costs.explicit_device_config()
+    if device is not None:
+        return agx_costs.low_full_costs(agx_costs.load_runtime_costs(device))
     cells=[c for c in load_service_costs(settings) if c['mode']=='Full'
            and c['profile'] in ('baseline','gpu_emc')]
     return dict(cells=cells, waits=wait_model(json.loads(Path(settings['wait_cost_source']).read_text())),

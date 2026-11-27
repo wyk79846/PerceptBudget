@@ -15,7 +15,7 @@ def release_runtime():
     config=dict(H=50,m3_critical_forecast='remaining_v1',m3_phase_event_source='remaining_v2',
         m3_phase_refresh=True,m3_phase_coverage_memory='all_active_v1',
         m3_event_identity='turn_direction_v1',m3_ordinary_turn_policy='context_v1',
-        m3_feedback_policy='overlap_pacing_v2',m3_action_signal_settings=signals,
+        m3_feedback_policy=profile.get('feedback_policy','overlap_pacing_v2'),m3_action_signal_settings=signals,
         m3_scheduler_mode='deadline_high',m3_timing=dict(service_quantile=.95,
             safety_margin_seconds=.025,maximum_action_offset=50,
             maximum_observation_age_seconds=None),m3_events={},
@@ -53,7 +53,10 @@ def test_cnn_alarm_and_stop_replan_remain_in_release_arguments():
 
 def test_new_release_selects_recovery_budget_and_keeps_pending_status():
     profile,_=release_runtime()
-    assert profile['release']=='m4-final-20261112-r3'
+    assert profile['release']=='m4-final-20261112-r4'
+    assert profile['previous_release']=='m4-final-20261112-r3'
+    assert '--consistent-gripper' in profile['arguments']
+    assert profile['feedback_policy']=='overlap_pacing_v3'
     assert '--strict-idle-threshold' in profile['arguments']
     assert profile['arguments'][profile['arguments'].index('--idle-min-ms')+1]=='50'
     assert profile['status']=='corrected_pending_closed_loop'

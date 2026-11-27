@@ -1,0 +1,256 @@
+{
+  "schema_version": 1,
+  "status": "completed",
+  "phase": "M4",
+  "purpose": "dual-selective-fast",
+  "run_id": "20261103T073037.005184Z-dual-selective-fast-b4a3c6ec",
+  "created_at_utc": "2026-11-03T07:30:37.005184Z",
+  "output_root": "/home/wyk/workspace/任务产出/perceptbudget",
+  "config_snapshot": {
+    "model_id": "lerobot_h50_quantiles_v044",
+    "python_executable": "/home/wyk/venvs/lutvla/bin/python",
+    "flashrt_root": "/home/wyk/workspace/FlashRT-upstream",
+    "flashrt_revision": "bea4db9ea19d2fde3ca72b2633b39a2ac50baa84",
+    "flashrt_base_revision": "e4fe1232ee49f8d3cd96e32706114fd960b320fb",
+    "flashrt_loading_patch": "/home/wyk/workspace/PerceptBudget/patches/flashrt_low_memory_load.patch",
+    "flashrt_loading_patch_sha256": "4658d612e3371cdb40717d162b9d3c7979081bca5f7628f0bc4b2effe83e46cc",
+    "flashrt_tokenizer_patch": "/home/wyk/workspace/PerceptBudget/patches/flashrt_tokenizer_cache.patch",
+    "flashrt_tokenizer_patch_sha256": "7c72b93eb54ee401f0535c3915e0a33d3b11a5de6cd24714260657726ee9ae0b",
+    "openpi_root": "/home/wyk/workspace/openpi",
+    "checkpoint_path": "/home/wyk/workspace/openpi_cache/openpi-assets/checkpoints/lerobot_pi05_libero_h50_quantiles_v044",
+    "model_path": "/home/wyk/workspace/openpi_cache/openpi-assets/checkpoints/lerobot_pi05_libero_h50_quantiles_v044/model.safetensors",
+    "norm_stats_path": "/home/wyk/workspace/openpi_cache/openpi-assets/checkpoints/lerobot_pi05_libero_h50_quantiles_v044/perceptbudget_norm_stats.json",
+    "source_document": "/home/wyk/workspace/任务指导与相关参考/Student_A_PerceptBudget_Revised.docx",
+    "output_root": "/home/wyk/workspace/任务产出/perceptbudget",
+    "candidate_q": [
+      30
+    ],
+    "execution_mode": "m3_fixed_q_actual_async",
+    "action_handoff": "rtc_vjp_actual_history",
+    "model_lifetime": "session",
+    "refresh_anchor": "request",
+    "state_enabled": true,
+    "state_prompt_capacity": 200,
+    "H": 50,
+    "N": 5,
+    "precision": "bfloat16",
+    "screen": {
+      "suites": [
+        "libero_object"
+      ],
+      "task_ids": [
+        3
+      ],
+      "task_ids_status": "verified_30_unique_tasks_20261014",
+      "trials_per_task": 1,
+      "init_state_index": 0,
+      "seed": 7,
+      "baseline_q": 5,
+      "allowable_drop_pp": {
+        "target": 5,
+        "max": 10
+      }
+    },
+    "baseline_status": "m1_h50_completed_20261021",
+    "checkpoint_key_prefix": "model.",
+    "checkpoint_profile": "lerobot_h50_quantiles_v044",
+    "checkpoint_provenance_revision": "b6bfb493bc0f21c4ab24d816409ea3cebf5e43bd",
+    "checkpoint_validation": "published structural mapping; live graph/eager gate; not old-weight author gate",
+    "native_gemm_policy": "autotune",
+    "rtc_paper_schedule": true,
+    "rtc_delay_buffer_size": 10,
+    "pending_arm_gain": 1.0,
+    "rtc_expert": "original_openpi_source",
+    "rtc_action_state_dtype": "float32",
+    "rtc_author_order": true,
+    "source_packed_conditioning": true,
+    "release_unused_native_expert": true,
+    "rtc_fixed_delay_estimate": null,
+    "rtc_calibrate_control_period": true,
+    "rtc_beta": 5.0,
+    "rtc_exact_flash_attention": true,
+    "rtc_fused_norm": true,
+    "source_prefix_coverage_rule": "h50_state8_tokenizer_bounds_v1",
+    "verified_reference_run": "/home/wyk/workspace/任务产出/perceptbudget/M1/20261019T114141.494976Z-rtc-author-source-gate-9ea52871",
+    "baseline_id": "pi05-h50-n5-state-rtc-flash-norm-autotune",
+    "baseline_reference_run": "/home/wyk/workspace/任务产出/perceptbudget/M1/20261020T035931.024165Z-openpi-rtc-actual-cfaef1e3",
+    "rtc_suffix_only_vjp": false,
+    "explicit_actual_delay_experiment": true,
+    "m4_enabled": false,
+    "m4_settings": {
+      "stage": "M4",
+      "source_document": "/home/wyk/workspace/任务指导与相关参考/Student_A_PerceptBudget_Revised.docx",
+      "m3_settings": "m3.json",
+      "timing": {
+        "service_quantile": 0.95,
+        "safety_margin_seconds": 0.025
+      },
+      "modes": {
+        "Full": {
+          "visual_mode": "full",
+          "state": true
+        },
+        "Fast": {
+          "visual_mode": "pool2_agent",
+          "state": false
+        },
+        "Continue": {
+          "neural_compute": false
+        }
+      },
+      "compute_profiles": [
+        "baseline",
+        "balanced",
+        "gpu_emc"
+      ],
+      "hold_profiles": [
+        "baseline",
+        "gpu_emc"
+      ],
+      "cost_summary": "/home/wyk/workspace/任务产出/perceptbudget/M2/20261026T023602.896667Z-cost-table-27-d4594b43/summary.json",
+      "output_phase": "M4",
+      "status": "offline_selection_and_explicit_visual_interface",
+      "absolute_service_source": "/home/wyk/workspace/任务产出/perceptbudget/M4/20261029T034454.820208Z-absolute-energy-recovery-b5a59320/summary.json",
+      "preferred_hot_energy_source": "/home/wyk/workspace/任务产出/perceptbudget/M4/20261029T040346.605365Z-energy-repeat-session-5d9441e9/energy_review.json",
+      "wait_cost_source": "/home/wyk/workspace/任务产出/perceptbudget/M4/20261029T045545.990701Z-wait-cost-extraction-1a16a71e/summary.json",
+      "directional_cost_source": "/home/wyk/workspace/任务产出/perceptbudget/M4/20261029T051938.446649Z-m4-directional-transitions-ba4c1014/m4_transitions.json"
+    },
+    "m4_cover_close_slowdown": false,
+    "m3_action_events_enabled": false,
+    "m3_dvac_enabled": false,
+    "m3_event_coverage_mode": "event_only",
+    "m3_signal_policy": "earliest",
+    "m3_merge_slowdown_steps": null,
+    "m4_acceptance_group": "q30",
+    "m4_acceptance_manifest": {
+      "baseline_id": "pi05-h50-n5-state-rtc-flash-norm-autotune",
+      "checkpoint_profile": "lerobot_h50_quantiles_v044",
+      "checkpoint_provenance_revision": "b6bfb493bc0f21c4ab24d816409ea3cebf5e43bd",
+      "checkpoint_key_prefix": "model.",
+      "H": 50,
+      "N": 5,
+      "precision": "bfloat16",
+      "state_enabled": true,
+      "state_prompt_capacity": 200,
+      "action_handoff": "rtc_vjp_actual_history",
+      "pending_arm_gain": 1.0,
+      "rtc_beta": 5.0,
+      "rtc_author_order": true,
+      "rtc_paper_schedule": true,
+      "rtc_fixed_delay_estimate": null,
+      "rtc_delay_buffer_size": 10,
+      "rtc_calibrate_control_period": true,
+      "rtc_exact_flash_attention": true,
+      "rtc_fused_norm": true,
+      "rtc_suffix_only_vjp": false,
+      "native_gemm_policy": "autotune",
+      "source_packed_conditioning": true,
+      "release_unused_native_expert": true,
+      "seed": 7,
+      "init": 0,
+      "tasks": [
+        [
+          "libero_spatial",
+          0
+        ],
+        [
+          "libero_spatial",
+          3
+        ],
+        [
+          "libero_spatial",
+          6
+        ],
+        [
+          "libero_object",
+          0
+        ],
+        [
+          "libero_object",
+          3
+        ],
+        [
+          "libero_object",
+          6
+        ],
+        [
+          "libero_goal",
+          0
+        ],
+        [
+          "libero_goal",
+          3
+        ],
+        [
+          "libero_goal",
+          6
+        ],
+        [
+          "libero_10",
+          0
+        ],
+        [
+          "libero_10",
+          3
+        ],
+        [
+          "libero_10",
+          6
+        ]
+      ],
+      "control_hz": 20,
+      "task_limits": "existing suite-specific limits",
+      "checkpoint_path": "/home/wyk/workspace/openpi_cache/openpi-assets/checkpoints/lerobot_pi05_libero_h50_quantiles_v044",
+      "norm_stats_path": "/home/wyk/workspace/openpi_cache/openpi-assets/checkpoints/lerobot_pi05_libero_h50_quantiles_v044/perceptbudget_norm_stats.json",
+      "fingerprint": "812ffe88fbeadd86166e9d50222cd79fa0d8619de2e11b474a5a75a95d1298e4"
+    },
+    "m3_hold_high_clocks": true,
+    "m3_watchdog_path": "/home/wyk/workspace/任务产出/perceptbudget/M4/20261029T095902.743894Z-acceptance-q30-3987e0c4/request_watchdog.json",
+    "m3_request_timeout_seconds": 3.0,
+    "m4_precompiled_environments": true,
+    "m3_events": {
+      "gripper_threshold": 0.2,
+      "confirm_steps": 2,
+      "minimum_motion": 0.1,
+      "slowdown_ratio": 0.5,
+      "turn_degrees": 60.0,
+      "match_steps": 5
+    },
+    "m2_profile": true,
+    "m2_view": "full",
+    "disk_backed_frames": true,
+    "rtc_audit_inputs": true,
+    "release_rtc_graph_before_artifacts": false,
+    "diagnostic_condition": "actual_history",
+    "m3_record_only": true,
+    "rtc_suite": "libero_object",
+    "source_step_prefixes": [
+      646,
+      647,
+      648,
+      649,
+      650,
+      651,
+      652,
+      653,
+      654,
+      655,
+      656,
+      657,
+      658,
+      659,
+      660,
+      661,
+      662
+    ],
+    "rtc_initial_delay_steps": 10,
+    "rtc_initial_control_period_seconds": 0.050075126346200705,
+    "rtc_initial_control_period_source": "same-environment preflight12 ticks, then reset",
+    "m3_scheduler_mode": "record_only",
+    "m3_device_profile": "high",
+    "m2_visual_fast_enabled": false,
+    "m2_split_delay": false
+  },
+  "git_commit": "cf85ea725bdded4f1c411013079cada650326539",
+  "git_worktree": "dirty"
+}
