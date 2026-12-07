@@ -13,19 +13,21 @@ def profile():
     return json.loads((ROOT/'m4_final.json').read_text())
 
 
-def arguments(saved, indices=None):
+def arguments(saved, indices=None, *, relayrt_trace=False):
     values=dict(project=str(ROOT),release=saved['release_directory'])
     args=[a.format(**values) for a in saved['arguments']]
     if indices:args+=['--task-indices',*map(str,indices)]
+    if relayrt_trace:
+        args.append('--relayrt-trace')
     return args
 
 
-def prepare(folder, seed, init, indices=None):
+def prepare(folder, seed, init, indices=None, *, relayrt_trace=False):
     saved=profile();folder=Path(folder);folder.mkdir(parents=True,exist_ok=True)
     if (folder/'plan.json').exists():raise FileExistsError('Select a new output directory; use --resume-from for existing results')
     tasks=[saved['tasks'][i] for i in indices] if indices else saved['tasks']
     wrapper=folder/'candidate.py'
-    command=[sys.executable,'-u',str(wrapper),*arguments(saved,indices)]
+    command=[sys.executable,'-u',str(wrapper),*arguments(saved,indices,relayrt_trace=relayrt_trace)]
     monitor=dict(saved['grip_monitor'])
     monitor['checkpoint']=monitor['checkpoint'].format(release=saved['release_directory'])
     plan=dict(release=saved['release'],seed=seed,init_state_index=init,tasks=tasks,
@@ -52,14 +54,17 @@ def main():
     parser.add_argument('--output',type=Path)
     parser.add_argument('--resume-from',type=Path)
     parser.add_argument('--dry-run',action='store_true')
+    parser.add_argument('--relayrt-trace', action='store_true',
+        help='Export RelayRT control and request events after each episode')
     args=parser.parse_args()
     if args.dry_run:
         print(json.dumps(dict(release=saved['release'],seed=args.seed,init=args.init,
-            arguments=arguments(saved,args.task_indices),model_loaded=False),ensure_ascii=False,indent=2))
+            arguments=arguments(saved,args.task_indices,relayrt_trace=args.relayrt_trace),
+            model_loaded=False),ensure_ascii=False,indent=2))
         return 0
     stamp=datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')
     folder=args.output or ROOT.parent/'任务产出/perceptbudget/M4'/f'{stamp}-m4-final-seed{args.seed}'
-    command=prepare(folder,args.seed,args.init,args.task_indices)
+    command=prepare(folder,args.seed,args.init,args.task_indices,relayrt_trace=args.relayrt_trace)
     if args.resume_from:command+=['--resume-from',str(args.resume_from.resolve())]
     print('run_dir='+str(folder),flush=True)
     return subprocess.run(command,cwd=ROOT).returncode

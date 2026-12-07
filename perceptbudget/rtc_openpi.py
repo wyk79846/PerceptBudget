@@ -158,6 +158,8 @@ class OriginalOpenPiRTCAdapter:
         torch, pipe, pl = self.torch, self.pipe, self.pipeline
         request['inference_started_monotonic'] = time.monotonic()
         valid = self._prepare_context(snapshot,prompt,request,guided=previous_raw is not None)
+        if 'relayrt' in request:
+            request['relayrt']['context_ready_monotonic'] = time.monotonic()
         step_graph=None
         if self.step_bank is not None:
             self.expert,step_graph=self.step_bank.select(valid)

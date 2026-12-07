@@ -105,7 +105,7 @@ def refresh_energy_display(folder):
     return result['status']
 
 
-def prepare(seed, methods=('m4_final', 'q10'), retain_details=False):
+def prepare(seed, methods=('m4_final', 'q10'), retain_details=False, *, relayrt_trace=False):
     protocol = read(ROOT / 'm5_eval.json')
     development = read(ROOT / 'mechanism1_development.json')
     if seed in development['all_rule_or_model_training_and_calibration_seeds']:
@@ -132,6 +132,8 @@ def prepare(seed, methods=('m4_final', 'q10'), retain_details=False):
         retain_trial_artifacts=retain_details,
         execution_ready=True,
         parameter_updates=False, environment_hard_reset=True)
+    if relayrt_trace:
+        plan['relayrt_trace'] = True
     write(folder / 'plan.json', plan)
     write(POINTER, dict(run=str(folder), progress=str(folder/'progress.md'),
                        log=str(folder/'run.log'), seed=seed))
@@ -312,6 +314,8 @@ def main():
                         help='Select methods for a new evaluation (default: m4_final q10)')
     parser.add_argument('--retain-trial-artifacts',action='store_true',
                         help='Retain detailed episode artifacts for a new evaluation')
+    parser.add_argument('--relayrt-trace', action='store_true',
+                        help='Retain compact RelayRT events for a new evaluation')
     parser.add_argument('--attempt',type=Path)
     parser.add_argument('--resume-record',type=Path)
     args=parser.parse_args()
@@ -327,12 +331,12 @@ def main():
             return paired_worker(args.run_dir)
         from perceptbudget.m5_evaluation import worker
         return worker(args.run_dir,args.method,args.attempt,args.resume_record)
-    if args.run_dir and (args.methods or args.retain_trial_artifacts):
-        parser.error('An existing evaluation uses the methods and retention in its saved plan')
+    if args.run_dir and (args.methods or args.retain_trial_artifacts or args.relayrt_trace):
+        parser.error('An existing evaluation uses the methods, retention, and trace settings in its saved plan')
     if args.methods and len(args.methods) != len(set(args.methods)):
         parser.error('List each method only once')
     folder=args.run_dir or prepare(args.seed,args.methods or ('m4_final','q10'),
-                                   args.retain_trial_artifacts)
+                                   args.retain_trial_artifacts,relayrt_trace=args.relayrt_trace)
     print('session_dir='+str(folder),flush=True)
     campaign=Campaign(folder)
     if args.prepare:

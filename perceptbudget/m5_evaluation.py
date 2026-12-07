@@ -213,6 +213,8 @@ def worker(session, method, directory, resume_record=None, task_index=None):
                    m5_retain_trial_artifacts=retain_details,
                    m5_method=method, m5_session=str(session))
         cfg['screen'].update(seed=plan['seed'], init_state_index=0)
+        if plan.get('relayrt_trace'):
+            cfg['relayrt_trace'] = True
         if method != 'm4_final' and plan.get('rtc_infeasible_policy') == 'end_episode':
             cfg['rtc_infeasible_policy'] = 'end_episode'
         return cfg

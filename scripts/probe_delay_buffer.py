@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT))
 from scripts import eval_q as base
 from perceptbudget.libero_input import raw_libero_state
 from perceptbudget.power import PowerMonitor
+from perceptbudget.relayrt_trace import supply_interruptions
 
 
 def buffer_count(queue, step):
@@ -23,32 +24,6 @@ def buffer_count(queue, step):
     while end in queue:
         end += 1
     return end - step
-
-
-def supply_interruptions(rows, stop):
-    """Record each pause and each run of empty action-buffer ticks."""
-    events = {'buffer': [], 'critical': [], 'visual': []}
-    for index, row in enumerate(rows):
-        step = row['step']
-        visual_wait = row.get('visual_monitor_wait_seconds', 0.)
-        if visual_wait:
-            events['visual'].append(dict(step=step, seconds=visual_wait))
-        elif row['critical_wait_seconds']:
-            events['critical'].append(dict(step=step, seconds=row['critical_wait_seconds']))
-        if row['source'] is not None:
-            continue
-        # Use the next tick's start so its critical or visual pause is counted
-        # separately. The last empty tick ends when the episode terminates.
-        end = rows[index + 1]['tick_monotonic'] if index + 1 < len(rows) else stop
-        seconds = end - row['action_start_monotonic']
-        buffer_events = events['buffer']
-        previous = buffer_events[-1] if buffer_events else None
-        if previous and previous['step'] + previous['steps'] == step:
-            previous['steps'] += 1
-            previous['seconds'] += seconds
-        else:
-            buffer_events.append(dict(step=step, steps=1, seconds=seconds))
-    return events
 
 
 def reference_prefix_count(queue, step, q):
@@ -335,6 +310,7 @@ def run_episode(env, task, q, model, stats, config, np, torch, run_dir, stream, 
     if not 0 < pending_arm_gain <= 1:
         raise ValueError('pending arm gain must be in (0, 1]')
     retain_images = config.get('m5_retain_trial_artifacts', True)
+    relayrt_trace = config.get('relayrt_trace', False)
     def setup_memory(stage):
         if config.get('m3_ordinary_fast_context'):
             from perceptbudget.rtc_memory import memory_record
@@ -351,6 +327,7 @@ def run_episode(env, task, q, model, stats, config, np, torch, run_dir, stream, 
             raise ValueError('Prepared start is restricted to explicit M3/M4 acceptance')
         from perceptbudget.m4_acceptance import calibrated_start
         observation,hz=calibrated_start(env,task,prepared_start,np)
+    observation_read = time.monotonic() if relayrt_trace else None
     setup_memory('environment_reset_finished')
     assert hz == 20
     base._seed_process(7, np, torch)
@@ -573,7 +550,16 @@ def run_episode(env, task, q, model, stats, config, np, torch, run_dir, stream, 
         if request_watchdog is not None:
             request_watchdog.arm(request, run_dir)
 
+        if relayrt_trace:
+            camera_read = acquisition['stop_monotonic'] if acquisition is not None else observation_read
+            sensor_reads = dict(agentview_image=camera_read, robot0_eye_in_hand_image=camera_read)
+            if snapshot.get('state') is not None:
+                sensor_reads['robot_state'] = observation_read
+            request['relayrt'] = dict(observations=sensor_reads)
+
         def predict():
+            if relayrt_trace:
+                request['relayrt']['worker_started_monotonic'] = time.monotonic()
             if rtc_adapter is not None and step == 0:
                 if hasattr(rtc_adapter, 'bootstrap'):
                     actions = rtc_adapter.bootstrap(snapshot, task['instruction'], request)
@@ -589,12 +575,16 @@ def run_episode(env, task, q, model, stats, config, np, torch, run_dir, stream, 
             else:
                 actions = base._infer_actions(model, snapshot, task['instruction'],
                                               config['H'], request)
+            if relayrt_trace:
+                request['relayrt']['action_ready_monotonic'] = time.monotonic()
             if config.get('m3_watchdog_case'):
                 from perceptbudget.watchdog import inject_request_fault
                 inject_request_fault(request, config, run_dir)
             request['actions'] = actions.tolist()
             request['ready_monotonic'] = time.monotonic()
             return actions
+        if relayrt_trace:
+            request['relayrt']['submitted_monotonic'] = time.monotonic()
         return executor.submit(predict), request
 
     def harvest(step, completed_row=None):
@@ -723,6 +713,8 @@ def run_episode(env, task, q, model, stats, config, np, torch, run_dir, stream, 
             if step_hook is not None:
                 observation, hook_event = step_hook(env, observation, step)
                 if hook_event is not None:
+                    if relayrt_trace:
+                        observation_read = time.monotonic()
                     base._trace(stream, 'external_disturbance', task_id=task['task_id'],
                                 q=q, step=step, details=hook_event)
             tick = time.monotonic()
@@ -845,10 +837,14 @@ def run_episode(env, task, q, model, stats, config, np, torch, run_dir, stream, 
                         harvest(step)
                         if future is not None:
                             time.sleep(.002)
-                    critical_wait_seconds = time.monotonic() - wait_started
+                    wait_finished = time.monotonic()
+                    critical_wait_seconds = wait_finished - wait_started
                     phase_wait.complete(review)
                     waiting_request['critical_wait'] = dict(step=step, target_step=target,
                         seconds=critical_wait_seconds, simulation_frozen=True)
+                    if relayrt_trace:
+                        waiting_request['critical_wait'].update(
+                            start_monotonic=wait_started, stop_monotonic=wait_finished)
                     base._trace(stream, 'critical_wait', step=step,
                         prediction_id=waiting_request['prediction_id'], target_step=target,
                         seconds=critical_wait_seconds)
@@ -882,12 +878,16 @@ def run_episode(env, task, q, model, stats, config, np, torch, run_dir, stream, 
             arm_gain = pending_arm_gain if future is not None else 1.0
             action = action.copy()
             action[:6] *= arm_gain
+            if relayrt_trace:
+                dispatch = time.monotonic()
             if capture is None:
                 observation, reward, done, info = env.step(action)
             else:
                 observation, reward, done, info = capture.step(env, action,
                     control_step=step, inference_active=inference_active_at_action)
             action_end = time.monotonic()
+            if relayrt_trace:
+                observation_read = action_end
             after = snapshot_scene(env, observation)
             success = bool(env.check_success())
             harvest(step + 1, {'step': step, 'action': action.tolist(),
@@ -923,6 +923,8 @@ def run_episode(env, task, q, model, stats, config, np, torch, run_dir, stream, 
                 'env_done': bool(done),
                 'reward': float(reward),
             }
+            if relayrt_trace:
+                row['dispatch_monotonic'] = dispatch
             rows.append(row)
             base._trace(stream, 'control_step', task_id=task['task_id'], q=q, **row)
             if visual_monitor is not None:
@@ -1113,6 +1115,12 @@ def run_episode(env, task, q, model, stats, config, np, torch, run_dir, stream, 
             cost_scope='Included in whole-task wall time and board energy; request images remain separate')
     if env_audit is not None:
         result['env_forward_optimization'] = env_audit
+    if relayrt_trace:
+        from perceptbudget.relayrt_trace import episode_events, write_events
+        name = f'q{q}{artifact_tag}'
+        trace_path = run_dir.parent / 'relayrt' / name / 'events.jsonl'
+        result['relayrt_events'] = str(write_events(trace_path, episode_events(
+            f'{run_dir.parent.name}/{name}', result, requests, rows)))
     if retain_images:
         print(json.dumps({k: result[k] for k in ('q', 'status', 'steps', 'real_seconds', 'post_bootstrap_control_hz', 'tail_execution_steps', 'field_checks')}, ensure_ascii=False), flush=True)
     return result

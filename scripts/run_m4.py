@@ -113,6 +113,8 @@ def main():
     parser.add_argument('--fast-key-phases',action='store_true',help='Experimental320 key-phase protection and one Full response')
     parser.add_argument('--full-only',action='store_true',help='M3 Fast ablation: retain window/controller but forbid Fast candidates')
     parser.add_argument('--dry-run',action='store_true')
+    parser.add_argument('--relayrt-trace', action='store_true',
+        help='Export RelayRT control and request events after each episode')
     parser.add_argument('--validate-setup',action='store_true',
         help='Explicit setup diagnostics; normal evaluations skip repeated reference/layout/clock preflight checks')
     parser.add_argument('--worker',action='store_true',help=argparse.SUPPRESS)
@@ -250,6 +252,8 @@ def main():
         parser.error('Explicit indices require M3 or q30, default first-tasks and unique indices')
     if args.m3_eta_ms!=25 and args.acceptance_group not in ('m3','m3_fast'):parser.error('Margin override requires M3')
     cfg=load_config(repo_root=ROOT)
+    if args.relayrt_trace:
+        cfg['relayrt_trace'] = True
     if args.validate_setup:validate(cfg)
     cfg['m4_validate_setup']=args.validate_setup
     if args.visual_monitor:
@@ -529,6 +533,8 @@ def main():
             elif args.validate_setup:clock_preflight(run)
             command=[cfg['python_executable'],'-u',str(Path(__file__).resolve()),'--worker','--run-dir',str(run),
                 '--task-id',str(args.task_id),'--suites',*args.suites]
+            if args.relayrt_trace:
+                command.append('--relayrt-trace')
             if args.acceptance_group in ('m3','m3_fast'):command.extend(['--m3-eta-ms',str(args.m3_eta_ms)])
             if args.fast_reserve_full:command.append('--fast-reserve-full')
             if args.fast_selective416:command.append('--fast-selective416')
